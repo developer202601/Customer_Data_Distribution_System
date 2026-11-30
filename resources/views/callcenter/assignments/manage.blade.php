@@ -874,31 +874,8 @@ document.addEventListener('DOMContentLoaded', function () {
         try {
             const res = await fetch(`/cc/assignments/${aid}/interactions`, { method: 'POST', credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' }, body: formData });
             if (!res.ok) throw new Error('failed');
-            statusField && (statusField.textContent = 'Saved.');
-            // clear the call form inputs so saved values don't "ghost" the form
-            try {
-                callForm.reset();
-                clearPaymentFields();
-                if (outcomeEl) outcomeEl.selectedIndex = 0;
-                if (notRelevantPersonEl) {
-                    notRelevantPersonEl.checked = false;
-                    notRelevantPersonEl.disabled = true;
-                }
-                const saveBtn = document.getElementById('ccSaveCallBtn');
-                if (saveBtn) {
-                    saveBtn.disabled = true;
-                    saveBtn.classList.add('d-none');
-                }
-                 const wrapper = document.getElementById('ccCallFormWrapperAssign');
-                 if (wrapper) wrapper.classList.add('cc-disabled');
-             } catch (e) {
-                console.error('Error clearing form after save', e);
-            }
-            // refresh details to include the new interaction
-            const updated = await fetchDetails(aid);
-            renderDetails(updated);
-            // mark that assignment list should refresh once the modal is closed
-            try { window._ccNeedsListRefresh = true; } catch (e) { /* ignore */ }
+            const result = await res.json();
+            window.location.assign(result.redirect_url || '{{ route("cc.assignments.manage") }}');
         } catch (err) {
             statusField && (statusField.textContent = 'Save failed.');
         }

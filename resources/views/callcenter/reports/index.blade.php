@@ -834,28 +834,8 @@ function hideModalOrFallback(node) {
                             body: formData
                         });
                         if (!res.ok) throw new Error('failed');
-                        document.getElementById('ccCallStatus').textContent = 'Saved.';
-                        // clear the call form so values don't persist after save
-                        try {
-                            callForm.reset();
-                            if (paymentWrap) paymentWrap.style.display = 'none';
-                            if (paymentInput) paymentInput.value = '';
-                            if (outcomeEl) outcomeEl.selectedIndex = 0;
-                            const saveBtn = document.getElementById('ccSaveCallBtn');
-                            if (saveBtn) {
-                                saveBtn.disabled = true;
-                                saveBtn.classList.add('d-none');
-                            }
-                            const wrapper = document.getElementById('ccCallFormWrapper');
-                            if (wrapper) wrapper.classList.add('cc-disabled');
-                            const startBtn = document.getElementById('ccStartCallBtn');
-                            if (startBtn) startBtn.disabled = false;
-                        } catch (e) {
-                            console.error('Error clearing form after save', e);
-                        }
-                        // refresh details to show new interaction on top
-                        const updated = await loadAssignmentDetails(aid);
-                        renderDetails(updated);
+                        const result = await res.json();
+                        window.location.assign(result.redirect_url || '{{ route("cc.assignments.manage") }}');
                     } catch (err) {
                         document.getElementById('ccCallStatus').textContent = 'Save failed.';
                     }

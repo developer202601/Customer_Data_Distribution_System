@@ -749,7 +749,13 @@ class AssignmentController extends Controller
             $assignment->save();
         });
 
-        return response()->json($interaction, 201);
+        $request->session()->flash('status', 'Interaction saved successfully.');
+
+        return response()->json([
+            'interaction' => $interaction,
+            'redirect_url' => route('cc.assignments.manage'),
+            'status' => 'Interaction saved successfully.',
+        ], 201);
     }
 
     public function accept(Request $request, $id)

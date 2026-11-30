@@ -446,11 +446,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 body: formData
             });
             if (!response.ok) throw new Error('Save failed. Please check the entered values and try again.');
-            form.reset();
-            renderDependentOptions('');
-            paymentWrap.style.display = 'none';
-            renderDetails(await fetchDetails());
-            status.textContent = 'Saved.';
+            const result = await response.json();
+            window.location.assign(result.redirect_url || '{{ route($system . ".assignments.manage") }}');
         } catch (error) {
             status.textContent = error.message || 'Save failed.';
         } finally {

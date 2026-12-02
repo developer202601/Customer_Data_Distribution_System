@@ -791,11 +791,11 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function clearPaymentFields() {
         if (paymentWrap) paymentWrap.style.display = 'none';
-        if (paymentDateWrap) paymentDateWrap.style.display = 'none';
-        if (paidAmountWrap) paidAmountWrap.style.display = 'none';
         if (paymentInput) paymentInput.value = '';
-        if (paymentDate) paymentDate.value = '';
-        if (paidAmount) paidAmount.value = '';
+        const dependentWrap = document.getElementById('ccDependentOutcomeWrap');
+        const dependentContainer = document.getElementById('ccDependentOutcomeContainer');
+        if (dependentWrap) dependentWrap.style.display = 'none';
+        if (dependentContainer) dependentContainer.replaceChildren();
     }
 
     notRelevantPersonEl?.addEventListener('change', function () {
@@ -814,31 +814,42 @@ document.addEventListener('DOMContentLoaded', function () {
             return;
         }
         const v = this.value;
-        if (v === 'agreed to pay within 3 days' || v === 'agreed to pay within 7 days') {
-            paymentWrap.style.display = 'block';
-            paymentDateWrap.style.display = 'none';
-            paidAmountWrap.style.display = 'none';
-            const days = v.includes('3') ? 3 : 7;
-            const d = new Date();
-            d.setDate(d.getDate() + days);
-            paymentInput.value = d.toISOString().slice(0,10);
-            paymentDate.value = '';
-            paidAmount.value = '';
-        } else if (v === 'paid') {
-            paymentWrap.style.display = 'none';
-            paymentDateWrap.style.display = 'block';
-            paidAmountWrap.style.display = 'block';
-            paymentInput.value = '';
-            const today = new Date().toISOString().slice(0,10);
-            paymentDate.value = today;
-            paidAmount.value = '';
+        const dependentOptions = {
+            promise_to_pay: [['', 'Select...'], ['will_pay_today', 'Will pay today'], ['will_pay_within_3_days', 'Will pay within 3 days'], ['salary_not_yet_credited', 'Salary not yet credited'], ['bank_transfer_delay', 'Bank transfer delay']],
+            temporary_financial_difficulty: [['', 'Select...'], ['salary_delay', 'Salary delay'], ['job_loss', 'Job loss'], ['medical_emergency', 'Medical emergency'], ['business_slowdown', 'Business slowdown'], ['seasonal_income_fluctuation', 'Seasonal income fluctuation']],
+            billing_dispute: [['', 'Select...'], ['incorrect_bill_amount', 'Incorrect bill amount'], ['overcharging_complaint', 'Overcharging complaint'], ['double_billing', 'Double billing'], ['service_not_working_but_charged', 'Service not working but charged'], ['plan_mismatch', 'Plan mismatch'], ['previous_payment_not_updated', 'Previous payment not updated'], ['installation_issues', 'Installation issues']],
+            service_quality: [['', 'Select...'], ['slow_internet', 'Slow internet'], ['frequent_disconnection', 'Frequent disconnection'], ['router_issue', 'Router issue'], ['fiber_damage', 'Fiber damage'], ['technical_complaint_pending', 'Technical complaint pending'], ['waiting_for_technician_visit', 'Waiting for technician visit']],
+            intention_to_disconnect: [['', 'Select...'], ['wants_to_cancel_service', 'Wants to cancel service'], ['switching_to_competitor', 'Switching to a competitor'], ['moving_house', 'Moving house'], ['no_longer_needed', 'No longer needed'], ['temporary_relocator', 'Temporary relocator'], ['business_closed', 'Business closed']],
+            contact_issue: [['', 'Select...'], ['no_answer', 'No answer'], ['switched_off', 'Switched off'], ['wrong_number', 'Wrong number'], ['number_unreachable', 'Number unreachable'], ['refused_to_talk', 'Refused to talk']],
+            payment_behavior: [['', 'Select...'], ['always_pays_late', 'Always pays late'], ['habitual_suspend', 'Habitual suspend'], ['broken_ptp_multiple_times', 'Broken PTP multiple times'], ['demands_extensions_monthly', 'Demands extensions monthly']],
+            escalation_risk: [['', 'Select...'], ['threatened_complaint_to_regulators', 'Threatened complaint to regulators'], ['angry_customer', 'Angry customer'], ['escalation_requested', 'Escalation requested'], ['legal_notice_mentioned', 'Legal notice mentioned']]
+        };
+        const wrap = document.getElementById('ccDependentOutcomeWrap');
+        const container = document.getElementById('ccDependentOutcomeContainer');
+        if (wrap && container) {
+            container.replaceChildren();
+            const options = dependentOptions[v];
+            if (!options) {
+                wrap.style.display = 'none';
+            } else {
+                const select = document.createElement('select');
+                select.name = 'outcome_detail';
+                select.id = 'ccOutcomeDetail';
+                select.className = 'form-select form-select-sm';
+                options.forEach(([value, label]) => {
+                    const option = document.createElement('option');
+                    option.value = value;
+                    option.textContent = label;
+                    select.append(option);
+                });
+                container.append(select);
+                wrap.style.display = 'block';
+            }
+        }
+        if (v === 'promise_to_pay') {
+            if (paymentWrap) paymentWrap.style.display = 'block';
         } else {
-            paymentWrap.style.display = 'none';
-            paymentDateWrap.style.display = 'none';
-            paidAmountWrap.style.display = 'none';
-            paymentInput.value = '';
-            paymentDate.value = '';
-            paidAmount.value = '';
+            clearPaymentFields();
         }
     });
 
@@ -863,31 +874,8 @@ document.addEventListener('DOMContentLoaded', function () {
         try {
             const res = await fetch(`/cc/assignments/${aid}/interactions`, { method: 'POST', credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' }, body: formData });
             if (!res.ok) throw new Error('failed');
-            statusField && (statusField.textContent = 'Saved.');
-            // clear the call form inputs so saved values don't "ghost" the form
-            try {
-                callForm.reset();
-                clearPaymentFields();
-                if (outcomeEl) outcomeEl.selectedIndex = 0;
-                if (notRelevantPersonEl) {
-                    notRelevantPersonEl.checked = false;
-                    notRelevantPersonEl.disabled = true;
-                }
-                const saveBtn = document.getElementById('ccSaveCallBtn');
-                if (saveBtn) {
-                    saveBtn.disabled = true;
-                    saveBtn.classList.add('d-none');
-                }
-                 const wrapper = document.getElementById('ccCallFormWrapperAssign');
-                 if (wrapper) wrapper.classList.add('cc-disabled');
-             } catch (e) {
-                console.error('Error clearing form after save', e);
-            }
-            // refresh details to include the new interaction
-            const updated = await fetchDetails(aid);
-            renderDetails(updated);
-            // mark that assignment list should refresh once the modal is closed
-            try { window._ccNeedsListRefresh = true; } catch (e) { /* ignore */ }
+            const result = await res.json();
+            window.location.assign(result.redirect_url || '{{ route("cc.assignments.manage") }}');
         } catch (err) {
             statusField && (statusField.textContent = 'Save failed.');
         }

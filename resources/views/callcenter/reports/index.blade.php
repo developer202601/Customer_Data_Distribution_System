@@ -766,16 +766,52 @@ function hideModalOrFallback(node) {
 
                 outcomeEl?.addEventListener('change', function() {
                     const v = this.value;
-                    if (v === 'agreed to pay within 3 days' || v === 'agreed to pay within 7 days') {
-                        paymentWrap.style.display = 'block';
-                        const days = v.includes('3') ? 3 : 7;
-                        const d = new Date();
-                        d.setDate(d.getDate() + days);
-                        paymentInput.value = d.toISOString().slice(0, 10);
-                    } else {
+                    const dependentOptions = {
+                        promise_to_pay: [['', 'Select...'], ['will_pay_today', 'Will pay today'], ['will_pay_within_3_days', 'Will pay within 3 days'], ['salary_not_yet_credited', 'Salary not yet credited'], ['bank_transfer_delay', 'Bank transfer delay']],
+                        temporary_financial_difficulty: [['', 'Select...'], ['salary_delay', 'Salary delay'], ['job_loss', 'Job loss'], ['medical_emergency', 'Medical emergency'], ['business_slowdown', 'Business slowdown'], ['seasonal_income_fluctuation', 'Seasonal income fluctuation']],
+                        billing_dispute: [['', 'Select...'], ['incorrect_bill_amount', 'Incorrect bill amount'], ['overcharging_complaint', 'Overcharging complaint'], ['double_billing', 'Double billing'], ['service_not_working_but_charged', 'Service not working but charged'], ['plan_mismatch', 'Plan mismatch'], ['previous_payment_not_updated', 'Previous payment not updated'], ['installation_issues', 'Installation issues']],
+                        service_quality: [['', 'Select...'], ['slow_internet', 'Slow internet'], ['frequent_disconnection', 'Frequent disconnection'], ['router_issue', 'Router issue'], ['fiber_damage', 'Fiber damage'], ['technical_complaint_pending', 'Technical complaint pending'], ['waiting_for_technician_visit', 'Waiting for technician visit']],
+                        intention_to_disconnect: [['', 'Select...'], ['wants_to_cancel_service', 'Wants to cancel service'], ['switching_to_competitor', 'Switching to a competitor'], ['moving_house', 'Moving house'], ['no_longer_needed', 'No longer needed'], ['temporary_relocator', 'Temporary relocator'], ['business_closed', 'Business closed']],
+                        contact_issue: [['', 'Select...'], ['no_answer', 'No answer'], ['switched_off', 'Switched off'], ['wrong_number', 'Wrong number'], ['number_unreachable', 'Number unreachable'], ['refused_to_talk', 'Refused to talk']],
+                        payment_behavior: [['', 'Select...'], ['always_pays_late', 'Always pays late'], ['habitual_suspend', 'Habitual suspend'], ['broken_ptp_multiple_times', 'Broken PTP multiple times'], ['demands_extensions_monthly', 'Demands extensions monthly']],
+                        escalation_risk: [['', 'Select...'], ['threatened_complaint_to_regulators', 'Threatened complaint to regulators'], ['angry_customer', 'Angry customer'], ['escalation_requested', 'Escalation requested'], ['legal_notice_mentioned', 'Legal notice mentioned']]
+                    };
+                    const wrap = document.getElementById('ccDependentOutcomeWrap');
+                    const container = document.getElementById('ccDependentOutcomeContainer');
+                    container.replaceChildren();
+                    const options = dependentOptions[v];
+                    if (!options) {
+                        wrap.style.display = 'none';
                         paymentWrap.style.display = 'none';
                         paymentInput.value = '';
+                        return;
                     }
+                    const select = document.createElement('select');
+                    select.name = 'outcome_detail';
+                    select.id = 'ccOutcomeDetail';
+                    select.className = 'form-select form-select-sm';
+                    options.forEach(([value, label]) => {
+                        const option = document.createElement('option');
+                        option.value = value;
+                        option.textContent = label;
+                        select.append(option);
+                    });
+                    container.append(select);
+                    wrap.style.display = 'block';
+                    paymentWrap.style.display = v === 'promise_to_pay' ? 'block' : 'none';
+                    paymentInput.disabled = v !== 'promise_to_pay';
+                    select.addEventListener('change', function () {
+                        if (v === 'promise_to_pay') {
+                            paymentWrap.style.display = 'block';
+                            paymentInput.disabled = false;
+                            const today = new Date();
+                            if (this.value === 'will_pay_today') paymentInput.value = today.toISOString().slice(0, 10);
+                            else if (this.value === 'will_pay_within_3_days') {
+                                today.setDate(today.getDate() + 3);
+                                paymentInput.value = today.toISOString().slice(0, 10);
+                            }
+                        }
+                    });
                 });
 
                 callForm?.addEventListener('submit', async function(ev) {
@@ -798,28 +834,8 @@ function hideModalOrFallback(node) {
                             body: formData
                         });
                         if (!res.ok) throw new Error('failed');
-                        document.getElementById('ccCallStatus').textContent = 'Saved.';
-                        // clear the call form so values don't persist after save
-                        try {
-                            callForm.reset();
-                            if (paymentWrap) paymentWrap.style.display = 'none';
-                            if (paymentInput) paymentInput.value = '';
-                            if (outcomeEl) outcomeEl.selectedIndex = 0;
-                            const saveBtn = document.getElementById('ccSaveCallBtn');
-                            if (saveBtn) {
-                                saveBtn.disabled = true;
-                                saveBtn.classList.add('d-none');
-                            }
-                            const wrapper = document.getElementById('ccCallFormWrapper');
-                            if (wrapper) wrapper.classList.add('cc-disabled');
-                            const startBtn = document.getElementById('ccStartCallBtn');
-                            if (startBtn) startBtn.disabled = false;
-                        } catch (e) {
-                            console.error('Error clearing form after save', e);
-                        }
-                        // refresh details to show new interaction on top
-                        const updated = await loadAssignmentDetails(aid);
-                        renderDetails(updated);
+                        const result = await res.json();
+                        window.location.assign(result.redirect_url || '{{ route("cc.assignments.manage") }}');
                     } catch (err) {
                         document.getElementById('ccCallStatus').textContent = 'Save failed.';
                     }
@@ -855,12 +871,20 @@ function hideModalOrFallback(node) {
                                         <div class="col-12">
                                             <label class="form-label small">Outcome</label>
                                             <select name="outcome" id="ccCallOutcome" class="form-select form-select-sm" disabled>
-                                                <option value="number invalid">number invalid</option>
-                                                <option value="user not authorized">user not authorized</option>
-                                                <option value="agreed to pay within 3 days">agreed to pay within 3 days</option>
-                                                <option value="agreed to pay within 7 days">agreed to pay within 7 days</option>
-                                                <option value="Not answered">Not answered</option>
+                                                <option value="" selected>Select outcome category</option>
+                                                <option value="promise_to_pay">Promise to pay</option>
+                                                <option value="temporary_financial_difficulty">Temporary financial difficulty</option>
+                                                <option value="billing_dispute">Billing / Dispute issues</option>
+                                                <option value="service_quality">Service quality issues</option>
+                                                <option value="intention_to_disconnect">Intention to disconnect</option>
+                                                <option value="contact_issue">Contact issue</option>
+                                                <option value="payment_behavior">Payment behavior pattern</option>
+                                                <option value="escalation_risk">Dispute / Escalation risk</option>
                                             </select>
+                                        </div>
+                                        <div class="col-12" id="ccDependentOutcomeWrap" style="display:none;">
+                                            <label class="form-label small">Outcome details</label>
+                                            <div id="ccDependentOutcomeContainer"></div>
                                         </div>
                                         <div class="col-12" id="ccPaymentExpectedWrap" style="display:none;">
                                             <label class="form-label small">Payment expected at</label>

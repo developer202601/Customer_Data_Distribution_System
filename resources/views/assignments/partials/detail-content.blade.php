@@ -172,39 +172,24 @@
                     <form id="ccAssignmentCallForm" class="row g-3" data-loader-off="1">
                         @csrf
                         <input type="hidden" name="assignment_id" id="ccCallAssignmentId" value="{{ $assignment->id }}">
-                        @if($system === 'cc')
-                            <div class="col-12">
-                                <label class="form-label small" for="ccCallOutcome">Outcome</label>
-                                <select name="outcome" id="ccCallOutcome" class="form-select form-select-sm" {{ $interactionEnabled ? '' : 'disabled' }}>
-                                    <option value="" selected>Select outcome</option>
-                                    <option value="paid">Paid</option>
-                                    <option value="number invalid">number invalid</option>
-                                    <option value="user not authorized">user not authorized</option>
-                                    <option value="agreed to pay within 3 days">agreed to pay within 3 days</option>
-                                    <option value="agreed to pay within 7 days">agreed to pay within 7 days</option>
-                                    <option value="Not answered">Not answered</option>
-                                </select>
-                            </div>
-                        @else
-                            <div class="col-12">
-                                <label class="form-label small" for="ccCallOutcome">Outcome</label>
-                                <select name="outcome" id="ccCallOutcome" class="form-select form-select-sm" {{ $interactionEnabled ? '' : 'disabled' }}>
-                                    <option value="" selected>Select outcome category</option>
-                                    <option value="promise_to_pay">Promise to pay</option>
-                                    <option value="temporary_financial_difficulty">Temporary financial difficulty</option>
-                                    <option value="billing_dispute">Billing / Dispute issues</option>
-                                    <option value="service_quality">Service quality issues</option>
-                                    <option value="intention_to_disconnect">Intention to disconnect</option>
-                                    <option value="contact_issue">Contact issue</option>
-                                    <option value="payment_behavior">Payment behavior pattern</option>
-                                    <option value="escalation_risk">Dispute / Escalation risk</option>
-                                </select>
-                            </div>
-                            <div class="col-12" id="ccDependentOutcomeWrap" style="display:none">
-                                <label class="form-label small" for="ccOutcomeDetail">Outcome details</label>
-                                <div id="ccDependentOutcomeContainer"></div>
-                            </div>
-                        @endif
+                        <div class="col-12">
+                            <label class="form-label small" for="ccCallOutcome">Outcome</label>
+                            <select name="outcome" id="ccCallOutcome" class="form-select form-select-sm" {{ $interactionEnabled ? '' : 'disabled' }}>
+                                <option value="" selected>Select outcome category</option>
+                                <option value="promise_to_pay">Promise to pay</option>
+                                <option value="temporary_financial_difficulty">Temporary financial difficulty</option>
+                                <option value="billing_dispute">Billing / Dispute issues</option>
+                                <option value="service_quality">Service quality issues</option>
+                                <option value="intention_to_disconnect">Intention to disconnect</option>
+                                <option value="contact_issue">Contact issue</option>
+                                <option value="payment_behavior">Payment behavior pattern</option>
+                                <option value="escalation_risk">Dispute / Escalation risk</option>
+                            </select>
+                        </div>
+                        <div class="col-12" id="ccDependentOutcomeWrap" style="display:none">
+                            <label class="form-label small" for="ccOutcomeDetail">Outcome details</label>
+                            <div id="ccDependentOutcomeContainer"></div>
+                        </div>
                         <div class="col-12">
                             <div class="form-check">
                                 <input class="form-check-input" type="checkbox" id="ccNotRelevantPerson" name="not_relevant_person" value="1" {{ $interactionEnabled ? '' : 'disabled' }}>
@@ -212,19 +197,9 @@
                             </div>
                         </div>
                         <div class="col-12" id="ccPaymentExpectedWrap" style="display:none">
-                            <label class="form-label small" for="ccPaymentExpected">{{ $system === 'cc' ? 'Payment expected at' : 'Select date' }}</label>
+                            <label class="form-label small" for="ccPaymentExpected">Select date</label>
                             <input type="date" name="payment_expected_at" id="ccPaymentExpected" class="form-control form-control-sm" min="{{ now()->toDateString() }}" {{ $interactionEnabled ? '' : 'disabled' }}>
                         </div>
-                        @if($system === 'cc')
-                            <div class="col-12" id="ccPaymentDateWrap" style="display:none">
-                                <label class="form-label small" for="ccPaymentDate">Payment date</label>
-                                <input type="date" name="payment_date" id="ccPaymentDate" class="form-control form-control-sm" {{ $interactionEnabled ? '' : 'disabled' }}>
-                            </div>
-                            <div class="col-12" id="ccPaidAmountWrap" style="display:none">
-                                <label class="form-label small" for="ccPaidAmount">Paid amount (Rs.)</label>
-                                <input type="number" step="0.01" name="paid_amount" id="ccPaidAmount" class="form-control form-control-sm" {{ $interactionEnabled ? '' : 'disabled' }}>
-                            </div>
-                        @endif
                         <div class="col-12">
                             <label class="form-label small" for="ccCallNote">Note (optional)</label>
                             <textarea name="note" id="ccCallNote" class="form-control form-control-sm" rows="3" {{ $interactionEnabled ? '' : 'disabled' }}></textarea>
@@ -282,7 +257,6 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     function renderDependentOptions(value) {
-        if (system !== 'rb') return;
         const wrap = document.getElementById('ccDependentOutcomeWrap');
         const container = document.getElementById('ccDependentOutcomeContainer');
         container.replaceChildren();
@@ -433,25 +407,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (outcome) {
         outcome.addEventListener('change', () => {
             const value = outcome.value;
-            if (system === 'rb') {
-                renderDependentOptions(value);
-            } else if (value === 'agreed to pay within 3 days' || value === 'agreed to pay within 7 days') {
-                paymentWrap.style.display = '';
-                document.getElementById('ccPaymentDateWrap').style.display = 'none';
-                document.getElementById('ccPaidAmountWrap').style.display = 'none';
-                expectedDate.value = localDate(value.includes('3 days') ? 3 : 7);
-            } else if (value === 'paid') {
-                paymentWrap.style.display = 'none';
-                document.getElementById('ccPaymentDateWrap').style.display = '';
-                document.getElementById('ccPaidAmountWrap').style.display = '';
-                document.getElementById('ccPaymentDate').value = localDate();
-            } else {
-                paymentWrap.style.display = 'none';
-                if (system === 'cc') {
-                    document.getElementById('ccPaymentDateWrap').style.display = 'none';
-                    document.getElementById('ccPaidAmountWrap').style.display = 'none';
-                }
-            }
+            renderDependentOptions(value);
         });
     }
 
@@ -490,15 +446,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 body: formData
             });
             if (!response.ok) throw new Error('Save failed. Please check the entered values and try again.');
-            form.reset();
-            renderDependentOptions('');
-            paymentWrap.style.display = 'none';
-            if (system === 'cc') {
-                document.getElementById('ccPaymentDateWrap').style.display = 'none';
-                document.getElementById('ccPaidAmountWrap').style.display = 'none';
-            }
-            renderDetails(await fetchDetails());
-            status.textContent = 'Saved.';
+            const result = await response.json();
+            window.location.assign(result.redirect_url || '{{ route($system . ".assignments.manage") }}');
         } catch (error) {
             status.textContent = error.message || 'Save failed.';
         } finally {

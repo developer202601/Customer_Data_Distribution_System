@@ -196,6 +196,8 @@
                     </div>
                 @endif
 
+                @include('assignments.partials.ptp-due-popup', ['system' => 'cc'])
+
                 <div class="row g-4 mt-3 cc-assigned-grid">
                     @php $singleGroup = $grouped->count() <= 1; @endphp
                     @forelse($grouped as $userId => $items)
@@ -231,6 +233,7 @@
                                                     <button type="button" class="btn btn-outline-secondary" data-cc-filter="called">Called (0)</button>
                                                     <button type="button" class="btn btn-outline-secondary active" data-cc-filter="uncalled">Not called (0)</button>
                                                     <button type="button" class="btn btn-outline-secondary" data-cc-filter="paid">Paid (0)</button>
+                                                    <button type="button" class="btn btn-outline-secondary" data-cc-filter="reminders">Reminders (0)</button>
                                                 </div>
                                             </div>
                                             <div class="list-group list-group-flush" id="ccAssignmentList" data-user-id="{{ $userId }}" data-report-id="{{ $reportId }}" data-latest-report-id="{{ $latestReportId ?? '' }}" data-latest-report-pending="{{ $latestReportPending ?? 0 }}">
@@ -576,16 +579,29 @@ document.addEventListener('DOMContentLoaded', function () {
     const latestReportId = assignmentList?.dataset.latestReportId || '';
     const userId = assignmentList?.dataset.userId || '';
     let paging = { page: 1, per_page: 50, has_more: false };
-    let filterCounts = { all: 0, called: 0, uncalled: 0, paid: 0, authorized: 0, promise_overdue: 0, number_invalid: 0, not_answered: 0, not_relevant_person: 0 };
+    let filterCounts = { all: 0, called: 0, uncalled: 0, paid: 0, reminders: 0, reminders_due: 0, authorized: 0, promise_overdue: 0, number_invalid: 0, not_answered: 0, not_relevant_person: 0 };
     // Always show previous-report rows by default so visible items match Accepted count.
     let showOldRows = true;
     let currentFilter = 'uncalled';
+
+    function escapeHtml(value) {
+        return String(value ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
 
     function updateFilterCounts() {
         filterButtons.forEach(btn => {
             const key = btn.dataset.ccFilter;
             const count = filterCounts[key] ?? 0;
-            btn.textContent = btn.textContent.replace(/\(.*\)/, `(${count})`);
+            if (key === 'reminders') {
+                btn.textContent = `Reminders (${count})`;
+            } else {
+                btn.textContent = btn.textContent.replace(/\(.*\)/, `(${count})`);
+            }
         });
     }
 
@@ -597,10 +613,12 @@ document.addEventListener('DOMContentLoaded', function () {
             const overdue = row.dataset.overdue === '1';
             const outcome = (row.dataset.outcome || '').toLowerCase();
             const paid = row.dataset.paid === '1';
+            const reminder = row.dataset.reminder === '1';
             let show = true;
-            if (targetFilter === 'called') show = called && !paid;
-            else if (targetFilter === 'uncalled') show = !called && !paid;
+            if (targetFilter === 'called') show = called && !paid && !reminder;
+            else if (targetFilter === 'uncalled') show = !called && !paid && !reminder;
             else if (targetFilter === 'paid') show = paid;
+            else if (targetFilter === 'reminders') show = reminder && !paid;
             else if (targetFilter === 'authorized') show = outcome === 'user not authorized';
             else if (targetFilter === 'promise_overdue') show = overdue;
             else if (targetFilter === 'number_invalid') show = outcome === 'number invalid';
@@ -663,7 +681,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const rows = Array.isArray(data.rows) ? data.rows : [];
             if (!append) {
                 assignmentList.innerHTML = '';
-                filterCounts = { all: 0, called: 0, uncalled: 0, paid: 0, authorized: 0, promise_overdue: 0, number_invalid: 0, not_answered: 0, not_relevant_person: 0 };
+                filterCounts = { all: 0, called: 0, uncalled: 0, paid: 0, reminders: 0, reminders_due: 0, authorized: 0, promise_overdue: 0, number_invalid: 0, not_answered: 0, not_relevant_person: 0 };
             }
             rows.forEach(r => {
                 const arrearsNum = r.arrears !== null && r.arrears !== undefined ? Number(r.arrears) : null;
@@ -671,9 +689,25 @@ document.addEventListener('DOMContentLoaded', function () {
                 const outstandingBalance = r.outstanding_balance !== null && r.outstanding_balance !== undefined ? Number(r.outstanding_balance) : null;
                 const isPaid = outstandingBalance !== null && outstandingBalance < outstandingThreshold;
 
+                const isPromise = (r.latest_outcome || '').toLowerCase() === 'promise_to_pay' || (r.latest_outcome || '').toLowerCase().includes('agreed to pay');
+                const isReminder = !isPaid && (Boolean(r.is_reminder) || (isPromise && Boolean(r.latest_payment_expected_at)));
+                let reminderType = r.reminder_type || '';
+                if (isReminder && !reminderType && r.latest_payment_expected_at) {
+                    const now = new Date();
+                    const todayStr = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
+                    if (r.latest_payment_expected_at === todayStr) reminderType = 'due_today';
+                    else if (r.latest_payment_expected_at < todayStr) reminderType = 'overdue';
+                    else reminderType = 'upcoming';
+                }
+
                 filterCounts.all++;
                 if (isPaid) {
                     filterCounts.paid++;
+                } else if (isReminder) {
+                    filterCounts.reminders++;
+                    if (reminderType === 'due_today' || reminderType === 'overdue') {
+                        filterCounts.reminders_due++;
+                    }
                 } else {
                     if (r.called_in_period) filterCounts.called++; else filterCounts.uncalled++;
                 }
@@ -684,7 +718,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 if ((r.latest_outcome || '').toLowerCase() === 'not relevant person contacted') filterCounts.not_relevant_person++;
 
                 const btn = document.createElement('a');
-                btn.href = assignmentDetailUrlTemplate.replace('ASSIGNMENT_ID', encodeURIComponent(r.assignment_id));
+                const detailHref = assignmentDetailUrlTemplate.replace('ASSIGNMENT_ID', encodeURIComponent(r.assignment_id));
+                btn.href = isReminder ? `${detailHref}?from=reminders` : detailHref;
                 btn.className = 'list-group-item list-group-item-action accepted-row';
                 btn.dataset.assignmentId = r.assignment_id;
                 // include report id to allow client to mark previous-report rows
@@ -698,6 +733,32 @@ document.addEventListener('DOMContentLoaded', function () {
                 btn.dataset.overdue = r.promise_overdue ? '1' : '0';
                 btn.dataset.outcome = r.latest_outcome || '';
                 btn.dataset.paid = isPaid ? '1' : '0';
+                btn.dataset.reminder = isReminder ? '1' : '0';
+                btn.dataset.reminderType = reminderType;
+                let reminderBadge = '';
+                let reminderNote = '';
+                let ptpMetaHtml = '';
+                if (isReminder) {
+                    const roundText = r.ptp_current_round ? ` (Round ${r.ptp_current_round}/5)` : '';
+                    if (reminderType === 'due_today') {
+                        reminderBadge = `<span class="badge bg-warning text-dark me-1">🔔 Due Today${roundText}</span>`;
+                        reminderNote = '<span class="badge bg-warning text-dark">Follow-up due today</span>';
+                    } else if (reminderType === 'overdue') {
+                        reminderBadge = `<span class="badge bg-danger me-1">⚠️ Overdue${roundText}</span>`;
+                        reminderNote = '<span class="badge bg-danger">Promise overdue</span>';
+                    } else if (reminderType === 'upcoming') {
+                        reminderBadge = `<span class="badge bg-secondary me-1">📅 Scheduled${roundText}</span>`;
+                        reminderNote = `<span class="badge bg-secondary-subtle text-secondary">Promised: ${escapeHtml(r.latest_payment_expected_at)}</span>`;
+                    }
+                    const reasonPart = r.ptp_reason_label ? `Reason: <strong>${escapeHtml(r.ptp_reason_label)}</strong>` : '';
+                    const notePart = r.ptp_note ? ` • Note: ${escapeHtml(r.ptp_note)}` : '';
+                    const roundsTrail = Array.isArray(r.ptp_rounds) && r.ptp_rounds.length > 1
+                        ? `<div class="small text-muted">Rounds: ${r.ptp_rounds.map(rd => `R${rd.round}: ${escapeHtml(rd.date)}`).join(' → ')}</div>`
+                        : '';
+                    if (reasonPart || notePart || roundsTrail) {
+                        ptpMetaHtml = `${(reasonPart || notePart) ? `<div class="small text-muted">${reasonPart}${notePart}</div>` : ''}${roundsTrail}`;
+                    }
+                }
                 const outstandingDisplay = outstandingBalance !== null ? outstandingBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
                 const arrearsDisplay = r.arrears !== null && r.arrears !== undefined ? Number(r.arrears).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
                 const billDisplay = r.bill !== null && r.bill !== undefined ? Number(r.bill).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
@@ -722,15 +783,16 @@ document.addEventListener('DOMContentLoaded', function () {
                 btn.innerHTML = `
                     <div class="d-flex justify-content-between align-items-center">
                         <div>
-                            <strong>${r.address_name ?? '—'}</strong>${apiIndicator}${lastUpdatedHtml}
+                            <div>${reminderBadge}<strong>${r.address_name ?? '—'}</strong>${apiIndicator}${lastUpdatedHtml}</div>
                             <div class="small text-muted">Initial Outstanding: Rs. ${arrearsDisplay} — Bill: Rs. ${billDisplay} — Current Outstanding: Rs. ${outstandingDisplay} — Status: ${statusBadge}</div>
                             <div class="small text-danger">Payment: Rs. ${paymentDisplay}</div>
                             <div class="small text-muted">
                                 Calls since assignment: ${r.call_count ?? 0}
-                                ${r.latest_outcome ? ' • Latest: ' + r.latest_outcome : ''}
-                                ${r.latest_payment_expected_at ? ' • Due: ' + r.latest_payment_expected_at : ''}
-                                ${r.promise_overdue ? ' • <span class="text-danger">Promise overdue</span>' : ''}
+                                ${r.latest_outcome ? ' • Latest: ' + escapeHtml(r.latest_outcome) : ''}
+                                ${r.latest_payment_expected_at ? ' • Due: ' + escapeHtml(r.latest_payment_expected_at) : ''}
+                                ${reminderNote ? ' • ' + reminderNote : (r.promise_overdue ? ' • <span class="text-danger">Promise overdue</span>' : '')}
                             </div>
+                            ${ptpMetaHtml}
                         </div>
                         <div class="text-muted small text-end">
                             <div>#${r.row_id ?? r.assignment_id}</div>
@@ -765,6 +827,16 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     loadMoreBtn?.addEventListener('click', () => loadAssignments(true));
+
+    const requestedFilter = new URLSearchParams(window.location.search).get('filter');
+    if (requestedFilter) {
+        const targetBtn = document.querySelector(`[data-cc-filter="${requestedFilter}"]`);
+        if (targetBtn) {
+            filterButtons.forEach(b => b.classList.remove('active'));
+            targetBtn.classList.add('active');
+            currentFilter = requestedFilter;
+        }
+    }
 
     // initial fetch
     loadAssignments(false);

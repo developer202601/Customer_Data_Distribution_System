@@ -120,6 +120,9 @@ Route::middleware('session.auth')->group(function () {
 
         Route::get('/assignments', [\App\Http\Controllers\CallCenter\AssignmentController::class, 'index'])->name('assignments.list');
         Route::get('/assignments/manage', [\App\Http\Controllers\CallCenter\AssignmentController::class, 'manage'])->name('assignments.manage');
+        Route::get('/assignments/ptp', [\App\Http\Controllers\CallCenter\AssignmentController::class, 'ptpIndex'])->name('assignments.ptp.index');
+        Route::get('/assignments/ptp/due-today', [\App\Http\Controllers\CallCenter\AssignmentController::class, 'ptpDueToday'])->name('assignments.ptp.dueToday');
+        Route::post('/assignments/ptp/{ptp}/status', [\App\Http\Controllers\CallCenter\AssignmentController::class, 'ptpUpdateStatus'])->name('assignments.ptp.updateStatus');
         Route::get('/assignments/{assignment}/show', [\App\Http\Controllers\CallCenter\AssignmentController::class, 'showAssignment'])->name('assignments.show');
         Route::post('/assignments/{user}/accept-all', [\App\Http\Controllers\CallCenter\AssignmentController::class, 'acceptAll'])->name('assignments.acceptAll');
         Route::post('/assignments/{user}/reject-all', [\App\Http\Controllers\CallCenter\AssignmentController::class, 'rejectAll'])->name('assignments.rejectAll');
@@ -189,6 +192,9 @@ Route::middleware('session.auth')->group(function () {
         Route::get('/caller/dashboard', [\App\Http\Controllers\RegionalBilling\DashboardController::class, 'callerDashboard'])->name('caller.dashboard');
         Route::get('/assignments', [\App\Http\Controllers\RegionalBilling\AssignmentController::class, 'index'])->name('assignments.list');
         Route::get('/assignments/manage', [\App\Http\Controllers\RegionalBilling\AssignmentController::class, 'manage'])->name('assignments.manage');
+        Route::get('/assignments/ptp', [\App\Http\Controllers\RegionalBilling\AssignmentController::class, 'ptpIndex'])->name('assignments.ptp.index');
+        Route::get('/assignments/ptp/due-today', [\App\Http\Controllers\RegionalBilling\AssignmentController::class, 'ptpDueToday'])->name('assignments.ptp.dueToday');
+        Route::post('/assignments/ptp/{ptp}/status', [\App\Http\Controllers\RegionalBilling\AssignmentController::class, 'ptpUpdateStatus'])->name('assignments.ptp.updateStatus');
         Route::get('/assignments/{assignment}/show', [\App\Http\Controllers\RegionalBilling\AssignmentController::class, 'showAssignment'])->name('assignments.show');
         Route::post('/assignments/{user}/accept-all', [\App\Http\Controllers\RegionalBilling\AssignmentController::class, 'acceptAll'])->name('assignments.acceptAll');
         Route::post('/assignments/{user}/reject-all', [\App\Http\Controllers\RegionalBilling\AssignmentController::class, 'rejectAll'])->name('assignments.rejectAll');

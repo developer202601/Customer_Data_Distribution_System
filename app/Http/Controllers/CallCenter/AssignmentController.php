@@ -3,11 +3,13 @@
 namespace App\Http\Controllers\CallCenter;
 
 use App\Http\Controllers\CallCenter\Concerns\InteractsWithSharedSegmentAdmins;
+use App\Http\Controllers\Concerns\ManagesPtpReminders;
 use App\Http\Controllers\Controller;
 use App\Jobs\DistributeCallCenterReport;
 use App\Jobs\ReassignCallCenterRows;
 use App\Models\CallCenterAssignment;
 use App\Models\CallCenterInteraction;
+use App\Models\CallCenterPtpRecord;
 use App\Models\CallCenterReport;
 use App\Models\User;
 use App\Services\OmniBillPaymentService;
@@ -20,6 +22,17 @@ use Illuminate\Support\Facades\Redirect;
 class AssignmentController extends Controller
 {
     use InteractsWithSharedSegmentAdmins;
+    use ManagesPtpReminders;
+
+    protected function ptpSystem(): string
+    {
+        return 'cc';
+    }
+
+    protected function ptpReportType(): string
+    {
+        return CallCenterReport::REPORT_TYPE_CALL_CENTER;
+    }
 
     private function ensureSegmentAdmin(): array
     {
@@ -172,7 +185,7 @@ class AssignmentController extends Controller
             $latestPaid = (bool) ($latestOverall->paid ?? false);
 
             $promiseOverdue = false;
-            if ($latestOverall && in_array($latestOutcome, ['agreed to pay within 3 days', 'agreed to pay within 7 days'], true)) {
+            if ($latestOverall && $this->isPromiseToPayOutcome($latestOutcome)) {
                 if (! $latestPaid && $latestOverall->payment_expected_at) {
                     try {
                         $due = Carbon::parse($latestOverall->payment_expected_at)->endOfDay();
@@ -456,12 +469,21 @@ class AssignmentController extends Controller
         $total = (clone $q)->count();
 
         $omniService = app(OmniBillPaymentService::class);
+        $threshold = $this->getOutstandingThresholdValue();
 
-        $rows = $q->orderBy('id')
+        $pageAssignments = $q->orderBy('id')
             ->skip($offset)
             ->take($perPage)
-            ->get()
-            ->map(function ($a) use ($omniService, $skipOmni) {
+            ->get();
+
+        $ptpByAssignment = $this->ptpTableExists()
+            ? CallCenterPtpRecord::whereIn('assignment_id', $pageAssignments->pluck('id'))
+                ->get()
+                ->keyBy('assignment_id')
+            : collect();
+
+        $rows = $pageAssignments
+            ->map(function ($a) use ($omniService, $skipOmni, $threshold, $ptpByAssignment) {
                 $row = $a->row;
                 $acct = $row->account_num ?? $row->customer_ref ?? null;
                 $callQBase = CallCenterInteraction::query();
@@ -489,19 +511,6 @@ class AssignmentController extends Controller
 
                 $latestOutcome = $latestOverall->outcome ?? null;
                 $latestPaymentExpected = $latestOverall && $latestOverall->payment_expected_at ? Carbon::parse($latestOverall->payment_expected_at)->toDateString() : null;
-                $promiseOverdue = false;
-                if ($latestOverall && in_array($latestOutcome, ['agreed to pay within 3 days', 'agreed to pay within 7 days'], true)) {
-                    if (! empty($latestOverall->payment_expected_at)) {
-                        try {
-                            $due = Carbon::parse($latestOverall->payment_expected_at)->endOfDay();
-                            if ($due->lt(Carbon::now())) {
-                                $promiseOverdue = true;
-                            }
-                        } catch (\Exception $e) {
-                            $promiseOverdue = false;
-                        }
-                    }
-                }
 
                 // OMNI API integration (dedup/accumulate logic lives in OmniBillPaymentService::refreshRow)
                 $paymentsValue = optional($row)->payments_value;
@@ -512,7 +521,20 @@ class AssignmentController extends Controller
 
                 if ($omniService && $row && ! $skipOmni) {
                     $omniService->refreshRow($row);
+                    $paymentsValue = optional($row)->payments_value;
+                    $outstandingBalance = optional($row)->outstanding_balance;
+                    $lastPaymentAmount = optional($row)->last_payment_amount;
+                    $lastPaymentDate = optional($row)->last_payment_date;
+                    $newArrearsValue = optional($row)->new_arrears_value;
                 }
+
+                $effectiveOutstanding = $outstandingBalance !== null
+                    ? (float) $outstandingBalance
+                    : ($newArrearsValue !== null ? (float) $newArrearsValue - (float) ($paymentsValue ?? 0) : null);
+                $isPaid = (bool) $a->paid || ($effectiveOutstanding !== null && $effectiveOutstanding < $threshold);
+
+                $ptpRecord = $ptpByAssignment->get($a->id);
+                $reminderMeta = $this->buildRowReminderMeta($ptpRecord, $latestOutcome, $latestPaymentExpected, $isPaid);
 
                 return [
                     'assignment_id' => $a->id,
@@ -529,8 +551,15 @@ class AssignmentController extends Controller
                     'call_count' => $callCount,
                     'called_in_period' => $calledInPeriod,
                     'latest_outcome' => $latestOutcome,
-                    'latest_payment_expected_at' => $latestPaymentExpected,
-                    'promise_overdue' => $promiseOverdue,
+                    'latest_payment_expected_at' => $reminderMeta['latest_payment_expected_at'],
+                    'promise_overdue' => $reminderMeta['promise_overdue'],
+                    'is_reminder' => $reminderMeta['is_reminder'],
+                    'reminder_type' => $reminderMeta['reminder_type'],
+                    'ptp_current_round' => $reminderMeta['ptp_current_round'],
+                    'ptp_status' => $reminderMeta['ptp_status'],
+                    'ptp_reason_label' => $reminderMeta['ptp_reason_label'],
+                    'ptp_note' => $reminderMeta['ptp_note'],
+                    'ptp_rounds' => $reminderMeta['ptp_rounds'],
                 ];
             });
 
@@ -620,6 +649,10 @@ class AssignmentController extends Controller
             $callCount = 0;
         }
 
+        $ptpRecord = $this->ptpTableExists()
+            ? CallCenterPtpRecord::where('assignment_id', $assignment->id)->first()
+            : null;
+
         return response()->json([
             'assignment_id' => $assignment->id,
             'row_id' => $assignment->master_dataset_row_id ?? $r->id ?? null,
@@ -642,6 +675,7 @@ class AssignmentController extends Controller
             'interactions' => $interactions,
             'payments' => $payments,
             'call_count' => $callCount,
+            'ptp_record' => $ptpRecord ? $ptpRecord->serializeForCaller('cc', $this->getOutstandingThresholdValue()) : null,
         ]);
     }
 
@@ -721,32 +755,36 @@ class AssignmentController extends Controller
             $accountNumber = $assignment->row->account_num ?? $assignment->row->customer_ref ?? null;
         }
 
-        $interaction = CallCenterInteraction::create(array_merge($payload, [
-            'assignment_id' => $assignment->id,
-            'agent_id' => $userId,
-            'account_number' => $accountNumber,
-        ]));
+        $interaction = null;
 
-        DB::transaction(function () use ($interaction, $payload) {
-            $assignment = CallCenterAssignment::callCenter()->find($interaction->assignment_id);
-            if (! $assignment) {
+        DB::transaction(function () use ($assignment, $payload, $accountNumber, $userId, &$interaction) {
+            $interaction = CallCenterInteraction::create(array_merge($payload, [
+                'assignment_id' => $assignment->id,
+                'agent_id' => $userId,
+                'account_number' => $accountNumber,
+            ]));
+
+            $lockedAssignment = CallCenterAssignment::callCenter()->find($interaction->assignment_id);
+            if (! $lockedAssignment) {
                 return;
             }
 
-            $assignment->locked_at = null;
-            $assignment->locked_by = null;
+            $lockedAssignment->locked_at = null;
+            $lockedAssignment->locked_by = null;
 
             if (! empty($payload['paid'])) {
-                $assignment->paid = true;
+                $lockedAssignment->paid = true;
                 if (! empty($payload['payment_date'])) {
-                    $assignment->payment_date = $payload['payment_date'];
+                    $lockedAssignment->payment_date = $payload['payment_date'];
                 }
                 if (isset($payload['paid_amount']) && $payload['paid_amount'] !== null) {
-                    $assignment->paid_amount = $payload['paid_amount'];
+                    $lockedAssignment->paid_amount = $payload['paid_amount'];
                 }
             }
 
-            $assignment->save();
+            $lockedAssignment->save();
+
+            $this->recordPromiseToPayIfApplicable($lockedAssignment, $interaction, $payload, (int) $userId);
         });
 
         $request->session()->flash('status', 'Interaction saved successfully.');

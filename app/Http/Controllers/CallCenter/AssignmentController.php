@@ -450,8 +450,7 @@ class AssignmentController extends Controller
         $includeCompleted = filter_var($request->query('include_completed', false), FILTER_VALIDATE_BOOLEAN);
         $skipOmni = filter_var($request->query('skip_omni', false), FILTER_VALIDATE_BOOLEAN);
         $perPage = max(1, min((int) $request->query('per_page', 50), 200));
-        $page = max(1, (int) $request->query('page', 1));
-        $offset = ($page - 1) * $perPage;
+        $filter = $request->query('filter', 'uncalled');
 
         $q = CallCenterAssignment::callCenter()->with('row')
             ->where('assigned_user_id', $userId);
@@ -466,110 +465,139 @@ class AssignmentController extends Controller
             $q->where('call_center_report_id', (int) $reportId);
         }
 
-        $total = (clone $q)->count();
+        // Server-side filters
+        $now = Carbon::now();
+        $threshold = (int) \App\Models\Configurations::where('config_name', 'outstanding_threshold')->value('value') ?? 0;
+        switch ($filter) {
+            case 'called':
+                $q->whereHas('interactions', function ($iq) use ($userId) {
+                    $iq->where('agent_id', $userId);
+                });
+                break;
+            case 'uncalled':
+                $q->whereDoesntHave('interactions', function ($iq) use ($userId) {
+                    $iq->where('agent_id', $userId);
+                });
+                break;
+        }
+
+        // Hide Paid toggle: additional filter based on OMNI balance (outstanding_balance >= threshold OR null)
+        $hidePaid = filter_var($request->query('hide_paid', false), FILTER_VALIDATE_BOOLEAN);
+        if ($hidePaid) {
+            $q->whereHas('row', function ($rq) use ($threshold) {
+                $rq->where(function ($qq) use ($threshold) {
+                    $qq->where('outstanding_balance', '>=', $threshold)
+                       ->orWhereNull('outstanding_balance');
+                });
+            });
+        }
+
+        $paginator = $q->orderBy('id')->paginate($perPage)->withQueryString();
 
         $omniService = app(OmniBillPaymentService::class);
         $threshold = $this->getOutstandingThresholdValue();
 
-        $pageAssignments = $q->orderBy('id')
-            ->skip($offset)
-            ->take($perPage)
-            ->get();
-
+        $pageAssignments = $paginator->getCollection();
         $ptpByAssignment = $this->ptpTableExists()
             ? CallCenterPtpRecord::whereIn('assignment_id', $pageAssignments->pluck('id'))
                 ->get()
                 ->keyBy('assignment_id')
             : collect();
 
-        $rows = $pageAssignments
-            ->map(function ($a) use ($omniService, $skipOmni, $threshold, $ptpByAssignment) {
-                $row = $a->row;
-                $acct = $row->account_num ?? $row->customer_ref ?? null;
-                $callQBase = CallCenterInteraction::query();
-                if ($acct) {
-                    $callQBase->where('account_number', $acct);
-                } else {
-                    $callQBase->where('assignment_id', $a->id);
+        $rows = $pageAssignments->map(function ($a) use ($omniService, $skipOmni, $threshold, $ptpByAssignment) {
+            $row = $a->row;
+            $acct = $row->account_num ?? $row->customer_ref ?? null;
+            $callQBase = CallCenterInteraction::query();
+            if ($acct) {
+                $callQBase->where('account_number', $acct);
+            } else {
+                $callQBase->where('assignment_id', $a->id);
+            }
+
+            $latestOverall = (clone $callQBase)->orderBy('created_at', 'desc')->first();
+
+            $callCount = 0;
+            $calledInPeriod = false;
+            if (! empty($a->accepted_at)) {
+                try {
+                    $startDate = Carbon::parse($a->accepted_at);
+                    $callQSince = (clone $callQBase)->where('created_at', '>=', $startDate->format('Y-m-d H:i:s'));
+                    $callCount = (clone $callQSince)->count();
+                    $calledInPeriod = $callCount > 0;
+                } catch (\Exception $e) {
+                    $callCount = 0;
+                    $calledInPeriod = false;
                 }
+            }
 
-                $latestOverall = (clone $callQBase)->orderBy('created_at', 'desc')->first();
+            $latestOutcome = $latestOverall->outcome ?? null;
+            $latestPaymentExpected = $latestOverall && $latestOverall->payment_expected_at ? Carbon::parse($latestOverall->payment_expected_at)->toDateString() : null;
 
-                $callCount = 0;
-                $calledInPeriod = false;
-                if (! empty($a->accepted_at)) {
-                    try {
-                        $startDate = Carbon::parse($a->accepted_at);
-                        $callQSince = (clone $callQBase)->where('created_at', '>=', $startDate->format('Y-m-d H:i:s'));
-                        $callCount = (clone $callQSince)->count();
-                        $calledInPeriod = $callCount > 0;
-                    } catch (\Exception $e) {
-                        $callCount = 0;
-                        $calledInPeriod = false;
-                    }
-                }
+            // OMNI API integration (dedup/accumulate logic lives in OmniBillPaymentService::refreshRow)
+            $paymentsValue = optional($row)->payments_value;
+            $outstandingBalance = optional($row)->outstanding_balance;
+            $lastPaymentAmount = optional($row)->last_payment_amount;
+            $lastPaymentDate = optional($row)->last_payment_date;
+            $newArrearsValue = optional($row)->new_arrears_value;
 
-                $latestOutcome = $latestOverall->outcome ?? null;
-                $latestPaymentExpected = $latestOverall && $latestOverall->payment_expected_at ? Carbon::parse($latestOverall->payment_expected_at)->toDateString() : null;
-
-                // OMNI API integration (dedup/accumulate logic lives in OmniBillPaymentService::refreshRow)
+            if ($omniService && $row && ! $skipOmni) {
+                $omniService->refreshRow($row);
                 $paymentsValue = optional($row)->payments_value;
                 $outstandingBalance = optional($row)->outstanding_balance;
                 $lastPaymentAmount = optional($row)->last_payment_amount;
                 $lastPaymentDate = optional($row)->last_payment_date;
                 $newArrearsValue = optional($row)->new_arrears_value;
+            }
 
-                if ($omniService && $row && ! $skipOmni) {
-                    $omniService->refreshRow($row);
-                    $paymentsValue = optional($row)->payments_value;
-                    $outstandingBalance = optional($row)->outstanding_balance;
-                    $lastPaymentAmount = optional($row)->last_payment_amount;
-                    $lastPaymentDate = optional($row)->last_payment_date;
-                    $newArrearsValue = optional($row)->new_arrears_value;
-                }
+            $effectiveOutstanding = $outstandingBalance !== null
+                ? (float) $outstandingBalance
+                : ($newArrearsValue !== null ? (float) $newArrearsValue - (float) ($paymentsValue ?? 0) : null);
+            $isPaid = (bool) $a->paid || ($effectiveOutstanding !== null && $effectiveOutstanding < $threshold);
+            $reminderMeta = $this->buildRowReminderMeta(
+                $ptpByAssignment->get($a->id),
+                $latestOutcome,
+                $latestPaymentExpected,
+                $isPaid
+            );
 
-                $effectiveOutstanding = $outstandingBalance !== null
-                    ? (float) $outstandingBalance
-                    : ($newArrearsValue !== null ? (float) $newArrearsValue - (float) ($paymentsValue ?? 0) : null);
-                $isPaid = (bool) $a->paid || ($effectiveOutstanding !== null && $effectiveOutstanding < $threshold);
-
-                $ptpRecord = $ptpByAssignment->get($a->id);
-                $reminderMeta = $this->buildRowReminderMeta($ptpRecord, $latestOutcome, $latestPaymentExpected, $isPaid);
-
-                return [
-                    'assignment_id' => $a->id,
-                    'row_id' => $a->master_dataset_row_id,
-                    'report_id' => $a->call_center_report_id,
-                    'address_name' => optional($row)->address_name,
-                    'arrears' => $newArrearsValue,
-                    'bill' => optional($row)->latest_bill_mny,
-                    'payment_value' => $paymentsValue,
-                    'outstanding_balance' => $outstandingBalance,
-                    'last_payment_amount' => $lastPaymentAmount,
-                    'last_payment_date' => $lastPaymentDate,
-                    'last_api_fetched' => optional($row)->last_api_fetched,
-                    'call_count' => $callCount,
-                    'called_in_period' => $calledInPeriod,
-                    'latest_outcome' => $latestOutcome,
-                    'latest_payment_expected_at' => $reminderMeta['latest_payment_expected_at'],
-                    'promise_overdue' => $reminderMeta['promise_overdue'],
-                    'is_reminder' => $reminderMeta['is_reminder'],
-                    'reminder_type' => $reminderMeta['reminder_type'],
-                    'ptp_current_round' => $reminderMeta['ptp_current_round'],
-                    'ptp_status' => $reminderMeta['ptp_status'],
-                    'ptp_reason_label' => $reminderMeta['ptp_reason_label'],
-                    'ptp_note' => $reminderMeta['ptp_note'],
-                    'ptp_rounds' => $reminderMeta['ptp_rounds'],
-                ];
-            });
+            return [
+                'assignment_id' => $a->id,
+                'row_id' => $a->master_dataset_row_id,
+                'report_id' => $a->call_center_report_id,
+                'address_name' => optional($row)->address_name,
+                'arrears' => $newArrearsValue,
+                'bill' => optional($row)->latest_bill_mny,
+                'payment_value' => $paymentsValue,
+                'outstanding_balance' => $outstandingBalance,
+                'last_payment_amount' => $lastPaymentAmount,
+                'last_payment_date' => $lastPaymentDate,
+                'last_api_fetched' => optional($row)->last_api_fetched,
+                'call_count' => $callCount,
+                'called_in_period' => $calledInPeriod,
+                'latest_outcome' => $latestOutcome,
+                'is_paid' => $isPaid,
+                'latest_payment_expected_at' => $reminderMeta['latest_payment_expected_at'],
+                'promise_overdue' => $reminderMeta['promise_overdue'],
+                'is_reminder' => $reminderMeta['is_reminder'],
+                'reminder_type' => $reminderMeta['reminder_type'],
+                'ptp_current_round' => $reminderMeta['ptp_current_round'],
+                'ptp_status' => $reminderMeta['ptp_status'],
+                'ptp_reason_label' => $reminderMeta['ptp_reason_label'],
+                'ptp_note' => $reminderMeta['ptp_note'],
+                'ptp_rounds' => $reminderMeta['ptp_rounds'],
+            ];
+        });
 
         return response()->json([
             'rows' => $rows,
             'meta' => [
-                'total' => $total,
-                'page' => $page,
-                'per_page' => $perPage,
-                'has_more' => ($offset + $perPage) < $total,
+                'total' => $paginator->total(),
+                'page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'last_page' => $paginator->lastPage(),
+                'has_more' => $paginator->hasMorePages(),
+                'filter' => $filter,
+                'links' => $paginator->links(),
             ],
         ]);
     }

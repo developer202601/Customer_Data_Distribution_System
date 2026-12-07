@@ -283,19 +283,23 @@
                                         <div class="mt-4">
                                             <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
                                                 <p class="small text-uppercase text-muted mb-0">Accepted rows (click to view)</p>
-                                                <div class="btn-group btn-group-sm" role="group" aria-label="Assignment filters">
-                                                    <button type="button" class="btn btn-outline-secondary" data-cc-filter="all">All (0)</button>
-                                                    <button type="button" class="btn btn-outline-secondary" data-cc-filter="called">Called (0)</button>
-                                                    <button type="button" class="btn btn-outline-secondary active" data-cc-filter="uncalled">Not called (0)</button>
-                                                    <button type="button" class="btn btn-outline-secondary" data-cc-filter="paid">Paid (0)</button>
-                                                    <button type="button" class="btn btn-outline-secondary" data-cc-filter="reminders">Reminders (0)</button>
+                                                <div class="d-flex align-items-center gap-2">
+                                                    <div class="btn-group btn-group-sm" role="group" aria-label="Assignment filters">
+                                                    <button type="button" class="btn btn-outline-secondary" data-cc-filter="all">All</button>
+                                                    <button type="button" class="btn btn-outline-secondary" data-cc-filter="called">Called</button>
+                                                    <button type="button" class="btn btn-outline-secondary active" data-cc-filter="uncalled">Not called</button>
+                                                    <button type="button" class="btn btn-outline-secondary" data-cc-filter="paid">Paid</button>
+                                                    <button type="button" class="btn btn-outline-secondary" data-cc-filter="reminders">Reminders</button>
+                                                    </div>
+                                                    <div class="form-check form-switch">
+                                                        <input class="form-check-input" type="checkbox" id="ccHidePaidToggle" checked title="Hide paid rows (based on OMNI balance)">
+                                                        <label class="form-check-label small ms-1" for="ccHidePaidToggle">Hide Paid</label>
+                                                    </div>
                                                 </div>
                                             </div>
                                             <div class="list-group list-group-flush" id="ccAssignmentList" data-user-id="{{ $userId }}" data-report-id="{{ $reportId }}" data-latest-report-id="{{ $latestReportId ?? '' }}" data-latest-report-pending="{{ $latestReportPending ?? 0 }}">
                                             </div>
-                                            <div class="d-flex justify-content-center mt-2">
-                                                <button type="button" class="btn btn-outline-primary btn-sm d-none" id="ccLoadMoreBtn">Load more</button>
-                                            </div>
+                                            <div class="d-flex justify-content-center mt-2" id="ccPagination"></div>
                                         </div>
                                     @endif
                                 </div>
@@ -790,17 +794,58 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     const assignmentList = document.getElementById('ccAssignmentList');
-    const loadMoreBtn = document.getElementById('ccLoadMoreBtn');
+    const paginationContainer = document.getElementById('ccPagination');
     const filterButtons = document.querySelectorAll('[data-cc-filter]');
+    const hidePaidToggle = document.getElementById('ccHidePaidToggle');
     const toggleOldRowsBtn = document.getElementById('ccToggleOldRows');
     const reportId = assignmentList?.dataset.reportId || '';
     const latestReportId = assignmentList?.dataset.latestReportId || '';
     const userId = assignmentList?.dataset.userId || '';
-    let paging = { page: 1, per_page: 50, has_more: false };
-    let filterCounts = { all: 0, called: 0, uncalled: 0, paid: 0, reminders: 0, reminders_due: 0, authorized: 0, promise_overdue: 0, number_invalid: 0, not_answered: 0, not_relevant_person: 0 };
-    // Always show previous-report rows by default so visible items match Accepted count.
-    let showOldRows = true;
+    let paging = { page: 1, per_page: 50, last_page: 1, has_more: false };
     let currentFilter = 'uncalled';
+    let showOldRows = true;
+
+    function renderPagination(meta) {
+        if (!paginationContainer) return;
+        const { page, last_page, has_more, filter } = meta;
+        if (last_page <= 1) {
+            paginationContainer.innerHTML = '';
+            return;
+        }
+        let html = '<nav aria-label="Assignments pagination"><ul class="pagination pagination-sm mb-0">';
+        // Previous button
+        html += `<li class="page-item ${page <= 1 ? 'disabled' : ''}"><a class="page-link" href="#" data-page="${page - 1}" aria-label="Previous"><span aria-hidden="true">&laquo;</span></a></li>`;
+        // Page numbers
+        const start = Math.max(1, page - 2);
+        const end = Math.min(last_page, page + 2);
+        if (start > 1) {
+            html += `<li class="page-item"><a class="page-link" href="#" data-page="1">1</a></li>`;
+            if (start > 2) html += `<li class="page-item disabled"><span class="page-link">...</span></li>`;
+        }
+        for (let p = start; p <= end; p++) {
+            html += `<li class="page-item ${p === page ? 'active' : ''}"><a class="page-link" href="#" data-page="${p}">${p}</a></li>`;
+        }
+        if (end < last_page) {
+            if (end < last_page - 1) html += `<li class="page-item disabled"><span class="page-link">...</span></li>`;
+            html += `<li class="page-item"><a class="page-link" href="#" data-page="${last_page}">${last_page}</a></li>`;
+        }
+        // Next button
+        html += `<li class="page-item ${page >= last_page ? 'disabled' : ''}"><a class="page-link" href="#" data-page="${page + 1}" aria-label="Next"><span aria-hidden="true">&raquo;</span></a></li>`;
+        html += '</ul></nav>';
+        paginationContainer.innerHTML = html;
+
+        // Add click handlers
+        paginationContainer.querySelectorAll('[data-page]').forEach(link => {
+            link.addEventListener('click', (e) => {
+                e.preventDefault();
+                const targetPage = parseInt(link.dataset.page, 10);
+                if (!isNaN(targetPage) && targetPage !== page && targetPage >= 1 && targetPage <= last_page) {
+                    paging.page = targetPage;
+                    loadAssignments(false);
+                }
+            });
+        });
+    }
 
     function escapeHtml(value) {
         return String(value ?? '')
@@ -811,60 +856,28 @@ document.addEventListener('DOMContentLoaded', function () {
             .replace(/'/g, '&#39;');
     }
 
-    function updateFilterCounts() {
-        filterButtons.forEach(btn => {
-            const key = btn.dataset.ccFilter;
-            const count = filterCounts[key] ?? 0;
-            if (key === 'reminders') {
-                btn.textContent = `Reminders (${count})`;
-            } else {
-                btn.textContent = btn.textContent.replace(/\(.*\)/, `(${count})`);
-            }
-        });
-    }
-
-    function applyFilter(filter) {
-        const targetFilter = filter || currentFilter;
-        currentFilter = targetFilter;
+    function applyFilter(filter = currentFilter) {
+        currentFilter = filter;
         document.querySelectorAll('.accepted-row').forEach(row => {
             const called = row.dataset.called === '1';
-            const overdue = row.dataset.overdue === '1';
-            const outcome = (row.dataset.outcome || '').toLowerCase();
             const paid = row.dataset.paid === '1';
             const reminder = row.dataset.reminder === '1';
             let show = true;
-            if (targetFilter === 'called') show = called && !paid && !reminder;
-            else if (targetFilter === 'uncalled') show = !called && !paid && !reminder;
-            else if (targetFilter === 'paid') show = paid;
-            else if (targetFilter === 'reminders') show = reminder && !paid;
-            else if (targetFilter === 'authorized') show = outcome === 'user not authorized';
-            else if (targetFilter === 'promise_overdue') show = overdue;
-            else if (targetFilter === 'number_invalid') show = outcome === 'number invalid';
-            else if (targetFilter === 'not_answered') show = outcome === 'not answered';
-            else if (targetFilter === 'not_relevant_person') show = outcome === 'not relevant person contacted';
+            if (filter === 'called') show = called && !paid && !reminder;
+            else if (filter === 'uncalled') show = !called && !paid && !reminder;
+            else if (filter === 'paid') show = paid;
+            else if (filter === 'reminders') show = reminder && !paid;
             row.style.display = show ? '' : 'none';
             enforceOldRowState(row);
         });
     }
 
     function enforceOldRowState(row) {
-        if (!toggleOldRowsBtn) {
-            row.style.display = row.style.display === 'none' ? 'none' : '';
-            return;
-        }
+        if (!toggleOldRowsBtn) return;
         if (row.dataset.oldRow === '1' && !showOldRows) {
             row.style.display = 'none';
         }
     }
-
-    filterButtons.forEach(btn => {
-        btn.addEventListener('click', () => {
-            filterButtons.forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
-            currentFilter = btn.dataset.ccFilter;
-            applyFilter(currentFilter);
-        });
-    });
 
     function updateOldRowToggle() {
         if (!toggleOldRowsBtn) return;
@@ -872,23 +885,45 @@ document.addEventListener('DOMContentLoaded', function () {
         toggleOldRowsBtn.classList.toggle('active', showOldRows);
     }
 
+    filterButtons.forEach(btn => {
+        btn.addEventListener('click', () => {
+            filterButtons.forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            currentFilter = btn.dataset.ccFilter;
+            paging.page = 1;
+            loadAssignments(false);
+        });
+    });
+
     if (toggleOldRowsBtn) {
         toggleOldRowsBtn.addEventListener('click', () => {
             showOldRows = !showOldRows;
             updateOldRowToggle();
-            applyFilter(currentFilter);
+            applyFilter();
         });
         updateOldRowToggle();
     }
 
-    async function loadAssignments(append = false, background = false) {
+    // Hide Paid toggle (server-side filter based on OMNI balance)
+    if (hidePaidToggle) {
+        hidePaidToggle.addEventListener('change', () => {
+            paging.page = 1;
+            loadAssignments(false);
+        });
+    }
+
+    async function loadAssignments(background = false) {
         if (!assignmentList || !userId) return;
-        const params = new URLSearchParams({ page: paging.page, per_page: paging.per_page });
+        const params = new URLSearchParams({ page: paging.page, per_page: paging.per_page, filter: currentFilter });
         if (reportId) params.append('report', reportId);
+        // Hide Paid toggle: if checked, add hide_paid=1 (server-side combines with current filter)
+        if (hidePaidToggle && hidePaidToggle.checked && currentFilter !== 'paid') {
+            params.set('hide_paid', '1');
+        }
         // Always include completed assignments for the accepted rows view
         params.append('include_completed', '1');
         // Skip OMNI API call on initial load - load from DB only
-        if (!background && !append) {
+        if (!background) {
             params.append('skip_omni', '1');
             assignmentList.innerHTML = '<div class="list-group-item text-center py-4"><span class="spinner-border spinner-border-sm text-secondary" role="status"></span></div>';
         }
@@ -897,16 +932,12 @@ document.addEventListener('DOMContentLoaded', function () {
             if (!res.ok) throw new Error('Failed to load');
             const data = await res.json();
             const rows = Array.isArray(data.rows) ? data.rows : [];
-            if (!append) {
-                assignmentList.innerHTML = '';
-                filterCounts = { all: 0, called: 0, uncalled: 0, paid: 0, reminders: 0, reminders_due: 0, authorized: 0, promise_overdue: 0, number_invalid: 0, not_answered: 0, not_relevant_person: 0 };
-            }
+            assignmentList.innerHTML = '';
             rows.forEach(r => {
                 const arrearsNum = r.arrears !== null && r.arrears !== undefined ? Number(r.arrears) : null;
                 const paymentNum = r.payment_value !== null && r.payment_value !== undefined ? Number(r.payment_value) : null;
                 const outstandingBalance = r.outstanding_balance !== null && r.outstanding_balance !== undefined ? Number(r.outstanding_balance) : null;
-                const isPaid = outstandingBalance !== null && outstandingBalance < outstandingThreshold;
-
+                const isPaid = Boolean(r.is_paid) || (outstandingBalance !== null && outstandingBalance < outstandingThreshold);
                 const isPromise = (r.latest_outcome || '').toLowerCase() === 'promise_to_pay' || (r.latest_outcome || '').toLowerCase().includes('agreed to pay');
                 const isReminder = !isPaid && (Boolean(r.is_reminder) || (isPromise && Boolean(r.latest_payment_expected_at)));
                 let reminderType = r.reminder_type || '';
@@ -916,24 +947,6 @@ document.addEventListener('DOMContentLoaded', function () {
                     else if (r.latest_payment_expected_at < todayStr) reminderType = 'overdue';
                     else reminderType = 'upcoming';
                 }
-
-                filterCounts.all++;
-                if (isPaid) {
-                    filterCounts.paid++;
-                } else if (isReminder) {
-                    filterCounts.reminders++;
-                    if (reminderType === 'due_today' || reminderType === 'overdue') {
-                        filterCounts.reminders_due++;
-                    }
-                } else {
-                    if (r.called_in_period) filterCounts.called++; else filterCounts.uncalled++;
-                }
-                if ((r.latest_outcome || '').toLowerCase() === 'user not authorized') filterCounts.authorized++;
-                if (r.promise_overdue) filterCounts.promise_overdue++;
-                if ((r.latest_outcome || '').toLowerCase() === 'number invalid') filterCounts.number_invalid++;
-                if ((r.latest_outcome || '').toLowerCase() === 'not answered') filterCounts.not_answered++;
-                if ((r.latest_outcome || '').toLowerCase() === 'not relevant person contacted') filterCounts.not_relevant_person++;
-
                 const btn = document.createElement('a');
                 const detailHref = assignmentDetailUrlTemplate.replace('ASSIGNMENT_ID', encodeURIComponent(r.assignment_id));
                 btn.href = isReminder ? `${detailHref}?from=reminders` : detailHref;
@@ -1019,31 +1032,22 @@ document.addEventListener('DOMContentLoaded', function () {
                 assignmentList.appendChild(btn);
             });
 
+            paging.page = data.meta?.page ?? paging.page;
+            paging.last_page = data.meta?.last_page ?? 1;
             paging.has_more = data.meta?.has_more ?? false;
-            paging.page = (data.meta?.page ?? paging.page) + 1;
-            if (loadMoreBtn) {
-                loadMoreBtn.classList.toggle('d-none', !paging.has_more);
-            }
-            updateFilterCounts();
-            const active = document.querySelector('[data-cc-filter].active');
-            if (active) {
-                currentFilter = active.dataset.ccFilter;
-            } else {
-                const defaultBtn = document.querySelector(`[data-cc-filter="${currentFilter}"]`);
-                if (defaultBtn) defaultBtn.classList.add('active');
-            }
+            renderPagination(data.meta);
+
+            // Apply old row toggle state
             updateOldRowToggle();
-            applyFilter(currentFilter);
+            applyFilter();
         } catch (e) {
             console.error(e);
             if (!background) {
                 assignmentList.innerHTML = '<div class="list-group-item text-danger small">Failed to load rows.</div>';
-                if (loadMoreBtn) loadMoreBtn.classList.add('d-none');
+                if (paginationContainer) paginationContainer.innerHTML = '';
             }
         }
     }
-
-    loadMoreBtn?.addEventListener('click', () => loadAssignments(true));
 
     const requestedFilter = new URLSearchParams(window.location.search).get('filter');
     if (requestedFilter) {
@@ -1054,15 +1058,13 @@ document.addEventListener('DOMContentLoaded', function () {
             currentFilter = requestedFilter;
         }
     }
-
     // initial fetch
     loadAssignments(false);
 
     // Auto-poll for OMNI API updates every 30 seconds (background)
     let omniPollInterval = setInterval(() => {
         if (document.hidden) return;
-        paging.page = 1;
-        loadAssignments(false, true);
+        loadAssignments(true);
     }, 30000);
 
     // Pause polling when tab is hidden
@@ -1072,8 +1074,7 @@ document.addEventListener('DOMContentLoaded', function () {
         } else {
             omniPollInterval = setInterval(() => {
                 if (document.hidden) return;
-                paging.page = 1;
-                loadAssignments(false, true);
+                loadAssignments(true);
             }, 30000);
         }
     });

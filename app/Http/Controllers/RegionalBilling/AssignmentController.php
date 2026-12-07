@@ -514,8 +514,7 @@ class AssignmentController extends Controller
         $includeCompleted = filter_var($request->query('include_completed', false), FILTER_VALIDATE_BOOLEAN);
         $skipOmni = filter_var($request->query('skip_omni', false), FILTER_VALIDATE_BOOLEAN);
         $perPage = max(1, min((int) $request->query('per_page', 50), 200));
-        $page = max(1, (int) $request->query('page', 1));
-        $offset = ($page - 1) * $perPage;
+        $filter = $request->query('filter', 'uncalled');
 
         $q = CallCenterAssignment::regionalBilling()->with('row')
             ->where('assigned_user_id', $userId);
@@ -530,94 +529,111 @@ class AssignmentController extends Controller
             $q->where('call_center_report_id', (int) $reportId);
         }
 
-        $total = (clone $q)->count();
+        // Server-side filters
+        $now = Carbon::now();
+        switch ($filter) {
+            case 'called':
+                $q->whereHas('interactions', function ($iq) use ($userId) {
+                    $iq->where('agent_id', $userId);
+                });
+                break;
+            case 'uncalled':
+                $q->whereDoesntHave('interactions', function ($iq) use ($userId) {
+                    $iq->where('agent_id', $userId);
+                });
+                break;
+            case 'paid':
+                $q->where('paid', true);
+                break;
+        }
+
+        $paginator = $q->orderBy('id')->paginate($perPage)->withQueryString();
 
         $omniService = app(OmniBillPaymentService::class);
 
-        $rows = $q->orderBy('id')
-            ->skip($offset)
-            ->take($perPage)
-            ->get()
-            ->map(function ($a) use ($omniService, $skipOmni) {
-                $row = $a->row;
-                $acct = $row->account_num ?? $row->customer_ref ?? null;
-                $callQBase = CallCenterInteraction::query();
-                if ($acct) {
-                    $callQBase->where('account_number', $acct);
-                } else {
-                    $callQBase->where('assignment_id', $a->id);
+        $rows = $paginator->getCollection()->map(function ($a) use ($omniService, $skipOmni) {
+            $row = $a->row;
+            $acct = $row->account_num ?? $row->customer_ref ?? null;
+            $callQBase = CallCenterInteraction::query();
+            if ($acct) {
+                $callQBase->where('account_number', $acct);
+            } else {
+                $callQBase->where('assignment_id', $a->id);
+            }
+
+            $latestOverall = (clone $callQBase)->orderBy('created_at', 'desc')->first();
+
+            $callCount = 0;
+            $calledInPeriod = false;
+            if (! empty($a->accepted_at)) {
+                try {
+                    $startDate = Carbon::parse($a->accepted_at);
+                    $callQSince = (clone $callQBase)->where('created_at', '>=', $startDate->format('Y-m-d H:i:s'));
+                    $callCount = (clone $callQSince)->count();
+                    $calledInPeriod = $callCount > 0;
+                } catch (\Exception $e) {
+                    $callCount = 0;
+                    $calledInPeriod = false;
                 }
+            }
 
-                $latestOverall = (clone $callQBase)->orderBy('created_at', 'desc')->first();
-
-                $callCount = 0;
-                $calledInPeriod = false;
-                if (! empty($a->accepted_at)) {
+            $latestOutcome = $latestOverall->outcome ?? null;
+            $latestPaymentExpected = $latestOverall && $latestOverall->payment_expected_at ? Carbon::parse($latestOverall->payment_expected_at)->toDateString() : null;
+            $promiseOverdue = false;
+            if ($latestOverall && in_array($latestOutcome, ['agreed to pay within 3 days', 'agreed to pay within 7 days'], true)) {
+                if (! empty($latestOverall->payment_expected_at)) {
                     try {
-                        $startDate = Carbon::parse($a->accepted_at);
-                        $callQSince = (clone $callQBase)->where('created_at', '>=', $startDate->format('Y-m-d H:i:s'));
-                        $callCount = (clone $callQSince)->count();
-                        $calledInPeriod = $callCount > 0;
-                    } catch (\Exception $e) {
-                        $callCount = 0;
-                        $calledInPeriod = false;
-                    }
-                }
-
-                $latestOutcome = $latestOverall->outcome ?? null;
-                $latestPaymentExpected = $latestOverall && $latestOverall->payment_expected_at ? Carbon::parse($latestOverall->payment_expected_at)->toDateString() : null;
-                $promiseOverdue = false;
-                if ($latestOverall && in_array($latestOutcome, ['agreed to pay within 3 days', 'agreed to pay within 7 days'], true)) {
-                    if (! empty($latestOverall->payment_expected_at)) {
-                        try {
-                            $due = Carbon::parse($latestOverall->payment_expected_at)->endOfDay();
-                            if ($due->lt(Carbon::now())) {
-                                $promiseOverdue = true;
-                            }
-                        } catch (\Exception $e) {
-                            $promiseOverdue = false;
+                        $due = Carbon::parse($latestOverall->payment_expected_at)->endOfDay();
+                        if ($due->lt(Carbon::now())) {
+                            $promiseOverdue = true;
                         }
+                    } catch (\Exception $e) {
+                        $promiseOverdue = false;
                     }
                 }
+            }
 
-                // OMNI API integration (dedup/accumulate logic lives in OmniBillPaymentService::refreshRow)
-                $paymentsValue = optional($row)->payments_value;
-                $outstandingBalance = optional($row)->outstanding_balance;
-                $lastPaymentAmount = optional($row)->last_payment_amount;
-                $lastPaymentDate = optional($row)->last_payment_date;
-                $newArrearsValue = optional($row)->new_arrears_value;
+            // OMNI API integration (dedup/accumulate logic lives in OmniBillPaymentService::refreshRow)
+            $paymentsValue = optional($row)->payments_value;
+            $outstandingBalance = optional($row)->outstanding_balance;
+            $lastPaymentAmount = optional($row)->last_payment_amount;
+            $lastPaymentDate = optional($row)->last_payment_date;
+            $newArrearsValue = optional($row)->new_arrears_value;
 
-                if ($omniService && $row && ! $skipOmni) {
-                    $omniService->refreshRow($row);
-                }
+            if ($omniService && $row && ! $skipOmni) {
+                $omniService->refreshRow($row);
+            }
 
-                return [
-                    'assignment_id' => $a->id,
-                    'row_id' => $a->master_dataset_row_id,
-                    'report_id' => $a->call_center_report_id,
-                    'address_name' => optional($row)->address_name,
-                    'arrears' => $newArrearsValue,
-                    'bill' => optional($row)->latest_bill_mny,
-                    'payment_value' => $paymentsValue,
-                    'outstanding_balance' => $outstandingBalance,
-                    'last_payment_amount' => $lastPaymentAmount,
-                    'last_payment_date' => $lastPaymentDate,
-                    'last_api_fetched' => optional($row)->last_api_fetched,
-                    'call_count' => $callCount,
-                    'called_in_period' => $calledInPeriod,
-                    'latest_outcome' => $latestOutcome,
-                    'latest_payment_expected_at' => $latestPaymentExpected,
-                    'promise_overdue' => $promiseOverdue,
-                ];
-            });
+            return [
+                'assignment_id' => $a->id,
+                'row_id' => $a->master_dataset_row_id,
+                'report_id' => $a->call_center_report_id,
+                'address_name' => optional($row)->address_name,
+                'arrears' => $newArrearsValue,
+                'bill' => optional($row)->latest_bill_mny,
+                'payment_value' => $paymentsValue,
+                'outstanding_balance' => $outstandingBalance,
+                'last_payment_amount' => $lastPaymentAmount,
+                'last_payment_date' => $lastPaymentDate,
+                'last_api_fetched' => optional($row)->last_api_fetched,
+                'call_count' => $callCount,
+                'called_in_period' => $calledInPeriod,
+                'latest_outcome' => $latestOutcome,
+                'latest_payment_expected_at' => $latestPaymentExpected,
+                'promise_overdue' => $promiseOverdue,
+            ];
+        });
 
         return response()->json([
             'rows' => $rows,
             'meta' => [
-                'total' => $total,
-                'page' => $page,
-                'per_page' => $perPage,
-                'has_more' => ($offset + $perPage) < $total,
+                'total' => $paginator->total(),
+                'page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'last_page' => $paginator->lastPage(),
+                'has_more' => $paginator->hasMorePages(),
+                'filter' => $filter,
+                'links' => $paginator->links(),
             ],
         ]);
     }

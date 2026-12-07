@@ -454,6 +454,7 @@ class AssignmentController extends Controller
 
         // Server-side filters
         $now = Carbon::now();
+        $threshold = (int) \App\Models\Configurations::where('config_name', 'outstanding_threshold')->value('value') ?? 0;
         switch ($filter) {
             case 'called':
                 $q->whereHas('interactions', function ($iq) use ($userId) {
@@ -465,9 +466,17 @@ class AssignmentController extends Controller
                     $iq->where('agent_id', $userId);
                 });
                 break;
-            case 'paid':
-                $q->where('paid', true);
-                break;
+        }
+
+        // Hide Paid toggle: additional filter based on OMNI balance (outstanding_balance >= threshold OR null)
+        $hidePaid = filter_var($request->query('hide_paid', false), FILTER_VALIDATE_BOOLEAN);
+        if ($hidePaid) {
+            $q->whereHas('row', function ($rq) use ($threshold) {
+                $rq->where(function ($qq) use ($threshold) {
+                    $qq->where('outstanding_balance', '>=', $threshold)
+                       ->orWhereNull('outstanding_balance');
+                });
+            });
         }
 
         $paginator = $q->orderBy('id')->paginate($perPage)->withQueryString();

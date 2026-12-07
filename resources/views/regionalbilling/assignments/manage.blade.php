@@ -281,11 +281,16 @@
                                         <div class="mt-4">
                                             <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
                                                 <p class="small text-uppercase text-muted mb-0">Accepted rows (click to view)</p>
-                                                <div class="btn-group btn-group-sm" role="group" aria-label="Assignment filters">
-                                                    <button type="button" class="btn btn-outline-secondary" data-cc-filter="all">All</button>
-                                                    <button type="button" class="btn btn-outline-secondary" data-cc-filter="called">Called</button>
-                                                    <button type="button" class="btn btn-outline-secondary active" data-cc-filter="uncalled">Not called</button>
-                                                    <button type="button" class="btn btn-outline-secondary" data-cc-filter="paid">Paid</button>
+                                                <div class="d-flex align-items-center gap-2">
+                                                    <div class="btn-group btn-group-sm" role="group" aria-label="Assignment filters">
+                                                        <button type="button" class="btn btn-outline-secondary" data-cc-filter="all">All</button>
+                                                        <button type="button" class="btn btn-outline-secondary" data-cc-filter="called">Called</button>
+                                                        <button type="button" class="btn btn-outline-secondary active" data-cc-filter="uncalled">Not called</button>
+                                                    </div>
+                                                    <div class="form-check form-switch">
+                                                        <input class="form-check-input" type="checkbox" id="ccHidePaidToggle" checked title="Hide paid rows (based on OMNI balance)">
+                                                        <label class="form-check-label small ms-1" for="ccHidePaidToggle">Hide Paid</label>
+                                                    </div>
                                                 </div>
                                             </div>
                                             <div class="list-group list-group-flush" id="ccAssignmentList" data-user-id="{{ $userId }}" data-report-id="{{ $reportId }}" data-latest-report-id="{{ $latestReportId ?? '' }}" data-latest-report-pending="{{ $latestReportPending ?? 0 }}">
@@ -787,6 +792,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const assignmentList = document.getElementById('ccAssignmentList');
     const paginationContainer = document.getElementById('ccPagination');
     const filterButtons = document.querySelectorAll('[data-cc-filter]');
+    const hidePaidToggle = document.getElementById('ccHidePaidToggle');
     const toggleOldRowsBtn = document.getElementById('ccToggleOldRows');
     const reportId = assignmentList?.dataset.reportId || '';
     const latestReportId = assignmentList?.dataset.latestReportId || '';
@@ -872,10 +878,22 @@ document.addEventListener('DOMContentLoaded', function () {
         updateOldRowToggle();
     }
 
+    // Hide Paid toggle (server-side filter based on OMNI balance)
+    if (hidePaidToggle) {
+        hidePaidToggle.addEventListener('change', () => {
+            paging.page = 1;
+            loadAssignments(false);
+        });
+    }
+
     async function loadAssignments(background = false) {
         if (!assignmentList || !userId) return;
         const params = new URLSearchParams({ page: paging.page, per_page: paging.per_page, filter: currentFilter });
         if (reportId) params.append('report', reportId);
+        // Hide Paid toggle: if checked, add hide_paid=1 (server-side combines with current filter)
+        if (hidePaidToggle && hidePaidToggle.checked) {
+            params.set('hide_paid', '1');
+        }
         // Always include completed assignments for the accepted rows view
         params.append('include_completed', '1');
         // Skip OMNI API call on initial load - load from DB only

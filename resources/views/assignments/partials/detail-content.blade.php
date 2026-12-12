@@ -135,18 +135,29 @@
     }
     .theme-dark #assignmentPage .customer-call-card .form-select:focus,
     .theme-dark #assignmentPage .customer-call-card .form-control:focus { border-color: #78a8e8; }
+    #assignmentPage #ccPtpHistoryTabBtn,
+    #assignmentPage #ccPtpHistoryTabBtn:hover,
+    #assignmentPage #ccPtpHistoryTabBtn:focus,
+    #assignmentPage #ccPtpHistoryTabBtn:active,
+    #assignmentPage #ccPtpHistoryTabBtn.active {
+        background: transparent !important;
+    }
 </style>
 @endpush
 
 <div class="row gy-4">
     <div class="col-lg-6">
-        <div class="d-flex gap-2 mb-2" role="tablist">
+        <div class="d-flex gap-2 mb-2 flex-wrap" role="tablist">
             <button type="button" class="btn btn-sm btn-outline-primary active" data-detail-tab="details" aria-selected="true">Details</button>
             <button type="button" class="btn btn-sm btn-outline-secondary" data-detail-tab="interactions" aria-selected="false">Interactions</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-detail-tab="ptp" id="ccPtpHistoryTabBtn" aria-selected="false">
+                Promise to Pay <span class="badge bg-secondary ms-1" id="ccPtpHistoryCount">0/5</span>
+            </button>
         </div>
         <div class="cc-details-panel border rounded-3 p-3 bg-light small" id="ccAssignmentDetailFields">
             <div id="ccDetailsPanel" aria-live="polite">Loading details…</div>
             <div id="ccInteractionsPanel" class="d-none" aria-live="polite"></div>
+            <div id="ccPtpPanel" class="d-none" aria-live="polite"></div>
         </div>
     </div>
     <div class="col-lg-6">
@@ -187,7 +198,7 @@
                             </select>
                         </div>
                         <div class="col-12" id="ccDependentOutcomeWrap" style="display:none">
-                            <label class="form-label small" for="ccOutcomeDetail">Outcome details</label>
+                            <label class="form-label small" for="ccOutcomeDetail" id="ccDependentOutcomeLabel">Outcome details</label>
                             <div id="ccDependentOutcomeContainer"></div>
                         </div>
                         <div class="col-12">
@@ -197,11 +208,11 @@
                             </div>
                         </div>
                         <div class="col-12" id="ccPaymentExpectedWrap" style="display:none">
-                            <label class="form-label small" for="ccPaymentExpected">Select date</label>
+                            <label class="form-label small" for="ccPaymentExpected">Promise to pay / Reminder date</label>
                             <input type="date" name="payment_expected_at" id="ccPaymentExpected" class="form-control form-control-sm" min="{{ now()->toDateString() }}" {{ $interactionEnabled ? '' : 'disabled' }}>
                         </div>
                         <div class="col-12">
-                            <label class="form-label small" for="ccCallNote">Note (optional)</label>
+                            <label class="form-label small" for="ccCallNote" id="ccCallNoteLabel">Note (optional)</label>
                             <textarea name="note" id="ccCallNote" class="form-control form-control-sm" rows="3" {{ $interactionEnabled ? '' : 'disabled' }}></textarea>
                         </div>
                         <div class="col-12 d-flex align-items-center gap-3">
@@ -222,6 +233,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const system = page.dataset.system;
     const detailPanel = document.getElementById('ccDetailsPanel');
     const interactionsPanel = document.getElementById('ccInteractionsPanel');
+    const ptpPanel = document.getElementById('ccPtpPanel');
+    const ptpCountBadge = document.getElementById('ccPtpHistoryCount');
+    const dependentLabel = document.getElementById('ccDependentOutcomeLabel');
+    const callNoteLabel = document.getElementById('ccCallNoteLabel');
     const outcome = document.getElementById('ccCallOutcome');
     const notRelevant = document.getElementById('ccNotRelevantPerson');
     const expectedDate = document.getElementById('ccPaymentExpected');
@@ -234,9 +249,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.querySelectorAll('[data-detail-tab]').forEach(button => {
         button.addEventListener('click', () => {
-            const showInteractions = button.dataset.detailTab === 'interactions';
-            detailPanel.classList.toggle('d-none', showInteractions);
-            interactionsPanel.classList.toggle('d-none', !showInteractions);
+            const tabKey = button.dataset.detailTab;
+            detailPanel.classList.toggle('d-none', tabKey !== 'details');
+            interactionsPanel.classList.toggle('d-none', tabKey !== 'interactions');
+            if (ptpPanel) {
+                ptpPanel.classList.toggle('d-none', tabKey !== 'ptp');
+            }
             document.querySelectorAll('[data-detail-tab]').forEach(tab => {
                 const active = tab === button;
                 tab.classList.toggle('active', active);
@@ -260,11 +278,19 @@ document.addEventListener('DOMContentLoaded', () => {
         const wrap = document.getElementById('ccDependentOutcomeWrap');
         const container = document.getElementById('ccDependentOutcomeContainer');
         container.replaceChildren();
+        const isPtp = value === 'promise_to_pay';
+        if (dependentLabel) {
+            dependentLabel.textContent = isPtp ? 'Reason for Promise to Pay' : 'Outcome details';
+        }
+        if (callNoteLabel) {
+            callNoteLabel.textContent = isPtp ? 'Additional notes (saved to Promise to Pay log)' : 'Note (optional)';
+        }
         const options = dependentOptions[value];
         if (!options) {
             wrap.style.display = 'none';
             paymentWrap.style.display = 'none';
             expectedDate.value = '';
+            expectedDate.required = false;
             return;
         }
         const select = document.createElement('select');
@@ -280,21 +306,31 @@ document.addEventListener('DOMContentLoaded', () => {
         });
         container.append(select);
         wrap.style.display = '';
+        if (isPtp) {
+            paymentWrap.style.display = '';
+            expectedDate.disabled = !enabled || notRelevant.checked;
+            expectedDate.min = localDate();
+            expectedDate.required = enabled && !notRelevant.checked;
+        } else {
+            paymentWrap.style.display = 'none';
+            expectedDate.value = '';
+            expectedDate.required = false;
+        }
         select.addEventListener('change', () => {
-            if (value !== 'promise_to_pay' || !select.value) {
+            if (!isPtp) {
                 paymentWrap.style.display = 'none';
                 expectedDate.value = '';
+                expectedDate.required = false;
                 return;
             }
             paymentWrap.style.display = '';
-            expectedDate.disabled = !enabled;
+            expectedDate.disabled = !enabled || notRelevant.checked;
             expectedDate.min = localDate();
+            expectedDate.required = enabled && !notRelevant.checked;
             if (select.value === 'will_pay_today') {
                 expectedDate.value = localDate();
             } else if (select.value === 'will_pay_within_3_days') {
                 expectedDate.value = localDate(3);
-            } else {
-                expectedDate.value = '';
             }
         });
     }
@@ -364,6 +400,54 @@ document.addEventListener('DOMContentLoaded', () => {
         interactionsPanel.append(scroll);
     }
 
+    function renderPtpHistory(ptp) {
+        if (!ptpPanel) return;
+        ptpPanel.replaceChildren();
+        const rounds = ptp && Array.isArray(ptp.rounds) ? ptp.rounds : [];
+        if (ptpCountBadge) {
+            ptpCountBadge.textContent = `${rounds.length}/5`;
+        }
+        if (!ptp || rounds.length === 0) {
+            ptpPanel.textContent = 'No Promise to Pay reminders recorded yet.';
+            return;
+        }
+        const scroll = document.createElement('div');
+        scroll.className = 'cc-interactions-scroll';
+        const table = document.createElement('table');
+        table.className = 'table table-sm mb-0 cc-interactions-table';
+        const body = document.createElement('tbody');
+        rounds.forEach(item => {
+            const row = body.insertRow();
+            const roundCell = row.insertCell();
+            roundCell.style.width = '34%';
+            const roundTitle = document.createElement('div');
+            roundTitle.className = 'fw-semibold';
+            roundTitle.textContent = `Round ${item.round}`;
+            const dateBadge = document.createElement('div');
+            dateBadge.className = 'text-primary small fw-semibold';
+            dateBadge.textContent = `Due: ${item.date || '—'}`;
+            const loggedAt = document.createElement('div');
+            loggedAt.className = 'text-muted small';
+            loggedAt.textContent = item.logged_at || '';
+            roundCell.append(roundTitle, dateBadge, loggedAt);
+
+            const detailCell = row.insertCell();
+            const reasonDiv = document.createElement('div');
+            reasonDiv.className = 'fw-semibold';
+            reasonDiv.textContent = item.reason_label || 'Promise to pay';
+            detailCell.append(reasonDiv);
+            if (item.note) {
+                const noteDiv = document.createElement('div');
+                noteDiv.className = 'text-muted small mt-1';
+                noteDiv.textContent = item.note;
+                detailCell.append(noteDiv);
+            }
+        });
+        table.append(body);
+        scroll.append(table);
+        ptpPanel.append(scroll);
+    }
+
     function renderDetails(data) {
         detailPanel.replaceChildren();
         document.getElementById('assignmentCustomerName').textContent =
@@ -377,6 +461,7 @@ document.addEventListener('DOMContentLoaded', () => {
         setField(detailPanel, 'Sales person', data.sales_person);
         setField(detailPanel, 'Sales channel', data.sales_channel);
         renderHistory(data);
+        renderPtpHistory(data.ptp_record || null);
 
         document.getElementById('ccSelectedName').textContent = data.address_name || '';
         const amounts = document.getElementById('ccSelectedAmounts');
@@ -417,6 +502,7 @@ document.addEventListener('DOMContentLoaded', () => {
             outcome.disabled = true;
             paymentWrap.style.display = 'none';
             expectedDate.value = '';
+            expectedDate.required = false;
             const dependent = document.getElementById('ccOutcomeDetail');
             if (dependent) dependent.disabled = true;
         } else if (enabled) {
@@ -447,7 +533,9 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             if (!response.ok) throw new Error('Save failed. Please check the entered values and try again.');
             const result = await response.json();
-            window.location.assign(result.redirect_url || '{{ route($system . ".assignments.manage") }}');
+            const baseRedirect = result.redirect_url || '{{ route($system . ".assignments.manage") }}';
+            const fromTab = new URLSearchParams(window.location.search).get('from');
+            window.location.assign((fromTab === 'reminders' || fromTab === 'ptp') ? `${baseRedirect}?filter=reminders` : baseRedirect);
         } catch (error) {
             status.textContent = error.message || 'Save failed.';
         } finally {

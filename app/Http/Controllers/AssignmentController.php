@@ -127,6 +127,7 @@ class AssignmentController extends Controller
             'exclusions' => $this->viewService->exclusionSummary($process),
             'vip' => $this->viewService->vipSummary($process),
             'noCall' => $this->viewService->noCallSummary($process),
+            'microBusiness' => $this->viewService->microBusinessSummary($process),
             'region' => $this->viewService->regionSummary($process),
             'exports' => $exports,
             'exportsReady' => $exportsReady,
@@ -719,6 +720,7 @@ class AssignmentController extends Controller
             'exclusions' => ['excluded', 'excluded-copper-retail-micro'],
             'vip' => ['vip'],
             'unassigned' => ['no-call'],
+            'micro' => ['micro-business'],
             'region' => ['region-billing'],
         ];
 

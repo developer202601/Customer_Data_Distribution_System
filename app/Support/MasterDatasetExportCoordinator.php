@@ -29,6 +29,7 @@ class MasterDatasetExportCoordinator
         */
         'sme' => ['group' => 'group-b'],
         'vip' => ['group' => 'vip'],
+        'micro-business' => ['group' => 'micro'],
         'no-call' => ['group' => 'unassigned'],
         'excluded' => ['group' => 'exclusions'],
         'excluded-copper-retail-micro' => ['group' => 'exclusions'],

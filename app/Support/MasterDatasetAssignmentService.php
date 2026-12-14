@@ -12,6 +12,10 @@ class MasterDatasetAssignmentService
 {
     private const RETAIL_SEGMENTS = ['retail', 'micro business', 'microbusiness'];
 
+    private const MICRO_SEGMENTS = ['micro business', 'microbusiness'];
+
+    private const MICRO_BUSINESS_LABEL = 'micro business';
+
     private const REGION_LABEL = 'regional billing center';
 
     private const CALL_CENTER_STAFF_LABEL = 'call center staff';
@@ -51,6 +55,8 @@ class MasterDatasetAssignmentService
             $this->excludeUnselectedMediums($process, $selectedMediums);
 
             $this->excludeLowBillNonRetail($process);
+            // 2026 flow: Micro Business goes to its own sheet, outside the Retail bill/arrears split.
+            $this->assignMicroBusiness($process);
             $this->assignRetailHighBillToRegion($process);
             $this->assignRetailArrearsBands($process, $configOverrides);
             $this->assignNonRetailHighBill($process);
@@ -133,6 +139,16 @@ class MasterDatasetAssignmentService
                     ->orWhereRaw('UPPER(TRIM(call_reminder)) <> ?', [self::CALL_REMINDER_VALUE]);
             })
             ->update(['assigned_to' => self::NO_CALL_LABEL]);
+    }
+
+    private function assignMicroBusiness(MasterDatasetProcess $process): void
+    {
+        MasterDatasetRow::query()
+            ->where('process_id', $process->id)
+            ->where('excluded', false)
+            ->whereNull('assigned_to')
+            ->whereIn(DB::raw('LOWER(TRIM(COALESCE(slt_gl_sub_segment, \'\')))'), self::MICRO_SEGMENTS)
+            ->update(['assigned_to' => self::MICRO_BUSINESS_LABEL]);
     }
 
     private function assignRetailHighBillToRegion(MasterDatasetProcess $process): void

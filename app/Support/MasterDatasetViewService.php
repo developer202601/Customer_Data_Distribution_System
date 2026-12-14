@@ -32,6 +32,8 @@ class MasterDatasetViewService
 
     private const NO_CALL_LABEL = 'No Call';
 
+    private const MICRO_BUSINESS_LABEL = 'micro business';
+
     private const GROUP_A_QUOTAS = [
         'call-center-staff' => [
             'label' => 'Call Center Staff',
@@ -272,6 +274,21 @@ class MasterDatasetViewService
             ->where('assigned_to', self::NO_CALL_LABEL);
     }
 
+    public function microBusinessSummary(MasterDatasetProcess $process): array
+    {
+        return [
+            'count' => $this->microBusinessQuery($process)->count(),
+        ];
+    }
+
+    public function microBusinessQuery(MasterDatasetProcess $process): Builder
+    {
+        return MasterDatasetRow::query()
+            ->where('process_id', $process->id)
+            ->where('excluded', false)
+            ->where('assigned_to', self::MICRO_BUSINESS_LABEL);
+    }
+
     public function regionSummary(MasterDatasetProcess $process): array
     {
         $query = $this->regionQuery($process);
@@ -294,6 +311,7 @@ class MasterDatasetViewService
             self::SME_LABEL => 'SME',
             self::VIP_LABEL => 'VIP',
             self::NO_CALL_LABEL => 'No Call',
+            self::MICRO_BUSINESS_LABEL => 'Micro Business',
         ];
     }
 
@@ -406,6 +424,13 @@ class MasterDatasetViewService
                 'filename' => 'sme.xlsx',
                 'scopes' => [
                     fn (Builder $query) => $query->where('excluded', false)->where('assigned_to', self::SME_LABEL),
+                ],
+            ],
+            'micro-business' => [
+                'label' => 'Micro Business',
+                'filename' => 'micro_business.xlsx',
+                'scopes' => [
+                    fn (Builder $query) => $query->where('excluded', false)->where('assigned_to', self::MICRO_BUSINESS_LABEL),
                 ],
             ],
             'no-call' => [

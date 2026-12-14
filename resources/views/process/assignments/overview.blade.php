@@ -420,6 +420,18 @@
                                     @php $renderDownloadButtons('vip', 'vip', $vipCount); @endphp
                                 </td>
                             </tr>
+                            @php $microBusinessCount = (int) ($microBusiness['count'] ?? 0); @endphp
+                            <tr>
+                                <th scope="row">
+                                    <div class="fw-semibold mb-0">
+                                        Micro Business
+                                        <span class="text-muted">({{ number_format($microBusinessCount) }})</span>
+                                    </div>
+                                </th>
+                                <td class="text-end align-middle">
+                                    @php $renderDownloadButtons('micro', 'micro-business', $microBusinessCount); @endphp
+                                </td>
+                            </tr>
                             @php $noCallCount = (int) ($noCall['count'] ?? 0); @endphp
                             <tr>
                                 <th scope="row">

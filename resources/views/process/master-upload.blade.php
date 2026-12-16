@@ -168,7 +168,7 @@
                         <ul class="mb-0">
                             <li class="mb-3">• Upload one Microsoft Excel workbook (.xlsx).</li>
                             
-                            <li class="mb-3">
+                            <!-- <li class="mb-3">
                                 • The first row must contain headers, including:
                                 <ul class="mt-2 mb-0">
                                     <li><strong>RUN_DATE</strong></li>
@@ -187,7 +187,7 @@
                                     <li><strong>SLT_GL_SUB_SEGMENT</strong></li>
                                     <li><strong>CALL_REMINDER</strong></li>
                                 </ul>
-                            </li>
+                            </li> -->
                             
                             <li class="mb-3">• Every data row must include values for those required columns.</li>
                             

@@ -92,9 +92,7 @@ Route::middleware('session.auth')->group(function () {
     Route::get('/process/assignments/download/{group}/{bucket}', [AssignmentController::class, 'download'])->name('process.assignments.download');
 
     // Manual pass-to-calling-units routes — each triggers report creation for the given segment/system
-    Route::post('/process/assignments/{process}/pass-ccs', [PassReportController::class, 'passCCS'])->name('process.assignments.pass-ccs');
-    Route::post('/process/assignments/{process}/pass-cc', [PassReportController::class, 'passCC'])->name('process.assignments.pass-cc');
-    Route::post('/process/assignments/{process}/pass-s', [PassReportController::class, 'passS'])->name('process.assignments.pass-s');
+    Route::post('/process/assignments/{process}/pass-cc-all', [PassReportController::class, 'passCallCenter'])->name('process.assignments.pass-cc-all');
     Route::post('/process/assignments/{process}/pass-rb', [PassReportController::class, 'passRB'])->name('process.assignments.pass-rb');
     Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
     Route::get('/admin/adminconfig', [AdminController::class, 'config'])->name('admin.config');

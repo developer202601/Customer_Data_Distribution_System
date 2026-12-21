@@ -159,39 +159,18 @@ class PassReportController extends Controller
     // -------------------------------------------------------------------------
 
     /**
-     * Pass Call Center Staff records to CC.
-     * Creates (or refreshes) the shared CallCenterReport that contains all three
-     * CC bucket rows so every segment admin sees the same report record.
+     * Pass all three CC segments (Call Center Staff, Call Center, Staff) to CC.
+     * Creates (or refreshes) the shared CallCenterReport that contains every CC
+     * bucket row; each segment admin is scoped to its own label downstream.
      */
-    public function passCCS(Request $request, MasterDatasetProcess $process): RedirectResponse
+    public function passCallCenter(Request $request, MasterDatasetProcess $process): RedirectResponse
     {
         $this->ensureAdmin();
         $process = $this->ensureReady($process);
 
-        if ($process->passed_ccs_at !== null) {
-            return back()->with('status', 'Call Center Staff records have already been passed.');
-        }
-
-        $rowIds = $this->buildRowIds($process->id, self::CC_BUCKET_LABELS);
-
-        DB::transaction(function () use ($process, $rowIds) {
-            $this->upsertReport($process, CallCenterReport::REPORT_TYPE_CALL_CENTER, $rowIds);
-            $process->passed_ccs_at = now();
-            $process->save();
-        });
-
-        return back()->with('status', 'Call Center Staff records passed to CC.');
-    }
-
-    /**
-     * Pass Call Center records to CC.
-     */
-    public function passCC(Request $request, MasterDatasetProcess $process): RedirectResponse
-    {
-        $this->ensureAdmin();
-        $process = $this->ensureReady($process);
-
-        if ($process->passed_cc_at !== null) {
+        if ($process->passed_ccs_at !== null
+            && $process->passed_cc_at !== null
+            && $process->passed_s_at !== null) {
             return back()->with('status', 'Call Center records have already been passed.');
         }
 
@@ -199,34 +178,15 @@ class PassReportController extends Controller
 
         DB::transaction(function () use ($process, $rowIds) {
             $this->upsertReport($process, CallCenterReport::REPORT_TYPE_CALL_CENTER, $rowIds);
-            $process->passed_cc_at = now();
+
+            $now = now();
+            $process->passed_ccs_at ??= $now;
+            $process->passed_cc_at ??= $now;
+            $process->passed_s_at ??= $now;
             $process->save();
         });
 
-        return back()->with('status', 'Call Center records passed to CC.');
-    }
-
-    /**
-     * Pass Staff records to CC.
-     */
-    public function passS(Request $request, MasterDatasetProcess $process): RedirectResponse
-    {
-        $this->ensureAdmin();
-        $process = $this->ensureReady($process);
-
-        if ($process->passed_s_at !== null) {
-            return back()->with('status', 'Staff records have already been passed.');
-        }
-
-        $rowIds = $this->buildRowIds($process->id, self::CC_BUCKET_LABELS);
-
-        DB::transaction(function () use ($process, $rowIds) {
-            $this->upsertReport($process, CallCenterReport::REPORT_TYPE_CALL_CENTER, $rowIds);
-            $process->passed_s_at = now();
-            $process->save();
-        });
-
-        return back()->with('status', 'Staff records passed to CC.');
+        return back()->with('status', 'Call Center records (Call Center Staff, Call Center, Staff) passed to CC.');
     }
 
     // -------------------------------------------------------------------------

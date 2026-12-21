@@ -149,27 +149,22 @@
         {{-- Pass to Calling Units card                                           --}}
         {{-- ------------------------------------------------------------------ --}}
         @php
+            // The CC pass releases all three CC segments at once; it counts as passed
+            // only when every segment timestamp is set (older processes may be partial).
+            $ccPassTimestamps = [$process->passed_ccs_at, $process->passed_cc_at, $process->passed_s_at];
+            $ccPassedAt = in_array(null, $ccPassTimestamps, true) ? null : max($ccPassTimestamps);
+
             $passButtons = [
                 [
-                    'label'       => 'Call Center Staff',
-                    'route'       => 'process.assignments.pass-ccs',
-                    'timestamp'   => $process->passed_ccs_at,
-                    'btnId'       => 'btn-pass-ccs',
-                ],
-                [
-                    'label'       => 'Call Center',
-                    'route'       => 'process.assignments.pass-cc',
-                    'timestamp'   => $process->passed_cc_at,
-                    'btnId'       => 'btn-pass-cc',
-                ],
-                [
-                    'label'       => 'Staff',
-                    'route'       => 'process.assignments.pass-s',
-                    'timestamp'   => $process->passed_s_at,
-                    'btnId'       => 'btn-pass-s',
+                    'label'       => 'Call Center (all segments)',
+                    'sublabel'    => 'Call Center Staff · Call Center · Staff',
+                    'route'       => 'process.assignments.pass-cc-all',
+                    'timestamp'   => $ccPassedAt,
+                    'btnId'       => 'btn-pass-cc-all',
                 ],
                 [
                     'label'       => 'Regional Billing',
+                    'sublabel'    => null,
                     'route'       => 'process.assignments.pass-rb',
                     'timestamp'   => $process->passed_rb_at,
                     'btnId'       => 'btn-pass-rb',
@@ -184,7 +179,7 @@
                     <div>
                         <h2 class="h5 mb-1">Pass to Calling Units</h2>
                         <p class="text-muted small mb-0">
-                            Segment admins and RB users see their records only after the respective pass is triggered.
+                            Call Center segment admins see their records after the Call Center pass; RB users after the Regional Billing pass.
                             @if(! $exportsReady)
                                 <span class="badge text-bg-warning ms-1" data-exports-waiting>Waiting for exports</span>
                             @endif
@@ -213,17 +208,16 @@
                 <div data-pass-buttons
                      data-pass-config="{{ json_encode([
                          'routes' => [
-                             route('process.assignments.pass-ccs', $process),
-                             route('process.assignments.pass-cc', $process),
-                             route('process.assignments.pass-s', $process),
+                             route('process.assignments.pass-cc-all', $process),
                              route('process.assignments.pass-rb', $process),
                          ],
-                         'labels' => ['Call Center Staff', 'Call Center', 'Staff', 'Regional Billing'],
-                         'btnIds' => ['btn-pass-ccs', 'btn-pass-cc', 'btn-pass-s', 'btn-pass-rb'],
+                         'labels' => ['Call Center (all segments)', 'Regional Billing'],
+                         'btnIds' => ['btn-pass-cc-all', 'btn-pass-rb'],
                      ]) }}">
                 <div class="row g-3">
                     @foreach($passButtons as $btn)
-                    <div class="col-12 col-sm-6 col-xl-3">
+                    <div class="col-12 col-md-6">
+                        <div data-pass-slot data-pass-index="{{ $loop->index }}">
                         @if($btn['timestamp'])
                             {{-- Already passed --}}
                             <div class="d-flex flex-column gap-1">
@@ -255,6 +249,10 @@
                                     Pass — {{ $btn['label'] }}
                                 </button>
                             </form>
+                        @endif
+                        </div>
+                        @if($btn['sublabel'])
+                            <small class="d-block text-muted text-center mt-1">{{ $btn['sublabel'] }}</small>
                         @endif
                     </div>
                     @endforeach
@@ -646,21 +644,17 @@ document.addEventListener('DOMContentLoaded', () => {
                 });
 
                 if (exportsReady) {
-                    const waitingButtons = document.querySelectorAll('[data-pass-buttons] [data-pass-waiting]');
-                    const waitArray = Array.from(waitingButtons);
-                    waitArray.forEach((btn, index) => {
-                        const col = btn.closest('.col-12, .col-sm-6, .col-xl-3');
-                        if (!col) return;
-                        col.innerHTML = renderPassButton(index) || col.innerHTML;
+                    document.querySelectorAll('[data-pass-buttons] [data-pass-waiting]').forEach((btn) => {
+                        const slot = btn.closest('[data-pass-slot]');
+                        if (!slot) return;
+                        slot.innerHTML = renderPassButton(Number(slot.dataset.passIndex)) || slot.innerHTML;
                     });
                 } else {
-                    const enabledPassButtons = document.querySelectorAll('[data-pass-buttons] form[action*="/pass-"]');
-                    const enabledArray = Array.from(enabledPassButtons);
-                    enabledArray.forEach((form, index) => {
-                        const col = form.closest('.col-12, .col-sm-6, .col-xl-3');
-                        if (!col) return;
-                        const originalLabel = form.querySelector('.btn-primary')?.textContent?.replace('Pass — ', '') || ('Segment ' + (index + 1));
-                        col.innerHTML = '<button type="button" class="btn btn-outline-secondary w-100" disabled title="All exports must be ready before passing." data-pass-waiting="1">Pass — ' + originalLabel + '</button>';
+                    document.querySelectorAll('[data-pass-buttons] form[action*="/pass-"]').forEach((form, index) => {
+                        const slot = form.closest('[data-pass-slot]');
+                        if (!slot) return;
+                        const originalLabel = form.querySelector('.btn-primary')?.textContent?.trim().replace('Pass — ', '') || ('Segment ' + (index + 1));
+                        slot.innerHTML = '<button type="button" class="btn btn-outline-secondary w-100" disabled title="All exports must be ready before passing." data-pass-waiting="1">Pass — ' + originalLabel + '</button>';
                     });
                 }
             })

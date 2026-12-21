@@ -23,6 +23,8 @@
                     <a href="{{ route('rb.assignments.manage') }}" class="btn btn-primary rounded-pill px-4">Go to Assigned Rows</a>
                 </div>
 
+                @include('assignments.partials.ptp-due-popup', ['system' => 'rb'])
+
                 <div class="row g-3 mb-4">
                     <div class="col-md-3">
                         <div class="card border-0 bg-light rounded-4 h-100">

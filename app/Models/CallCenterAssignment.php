@@ -64,6 +64,11 @@ class CallCenterAssignment extends Model
         return $this->hasMany(CallCenterInteraction::class, 'assignment_id');
     }
 
+    public function ptpRecord()
+    {
+        return $this->hasOne(CallCenterPtpRecord::class, 'assignment_id');
+    }
+
     public function rejectedBy()
     {
         return $this->belongsTo(User::class, 'rejected_by');

@@ -101,7 +101,32 @@ class AuthController extends Controller
         return view('auth.login');
     }
 
-    public function login(Request $request): RedirectResponse
+    /**
+     * Username login, protected by a password shared by all users.
+     */
+    public function passwordLogin(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'username' => ['required', 'digits:6'],
+            'password' => ['required', 'string'],
+        ]);
+
+        $expectedHash = strtolower(trim((string) config('services.user_login.password_md5')));
+
+        // Without a configured password, username login stays closed.
+        if ($expectedHash === '' || !hash_equals($expectedHash, md5($validated['password']))) {
+            return back()
+                ->withErrors(['password' => 'Invalid password.'])
+                ->withInput($request->only('username'));
+        }
+
+        return $this->login($request);
+    }
+
+    /**
+     * Start the session for an already verified user. Do not route to this directly.
+     */
+    private function login(Request $request): RedirectResponse
     {
         $validated = $request->validate([
             'username' => ['required', 'digits:6'],
@@ -112,13 +137,13 @@ class AuthController extends Controller
         if (!$user) {
             return back()
                 ->withErrors(['username' => 'Invalid username.'])
-                ->withInput();
+                ->withInput($request->only('username'));
         }
 
         if (!$user->status) {
             return back()
                 ->withErrors(['username' => 'This user is disabled.'])
-                ->withInput();
+                ->withInput($request->only('username'));
         }
 
         $request->session()->regenerate();

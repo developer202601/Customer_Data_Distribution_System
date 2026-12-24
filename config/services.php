@@ -35,6 +35,10 @@ return [
         ],
     ],
 
+    'user_login' => [
+        'password_md5' => env('USER_LOGIN_PASSWORD_MD5'),
+    ],
+
     'master_ingest' => [
         'python_binary' => env('PYTHON_BINARY', PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3'),
     ],

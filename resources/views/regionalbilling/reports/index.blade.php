@@ -24,6 +24,7 @@
                         <a href="{{ route('rb.reports.history') }}" class="btn btn-outline-primary rounded-pill px-4">View History</a>
                         @if($selectedReport)
                         <a href="{{ route('rb.reports.download', $selectedReport->id) }}" class="btn btn-outline-success rounded-pill px-4 ms-2">Download Excel</a>
+                        <a href="{{ route('rb.reports.download_responses', $selectedReport->id) }}" class="btn btn-outline-success rounded-pill px-4 ms-2">Download with responses</a>
                         @endif
                     </div>
                 </div>

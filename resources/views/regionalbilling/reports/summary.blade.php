@@ -25,6 +25,7 @@
                     <a href="{{ route('rb.reports.history') }}" class="btn btn-outline-primary btn-sm">Browse past reports</a>
                     @if(!empty($report) && $report->id)
                     <a href="{{ route('rb.reports.download', $report->id) }}" class="btn btn-outline-success btn-sm">Download Excel</a>
+                    <a href="{{ route('rb.reports.download_responses', $report->id) }}" class="btn btn-outline-success btn-sm">Download with responses</a>
                     @endif
                     <p class="small text-muted mb-0">See every report we ran with call center users, their interactions, and the payouts that followed.</p>
                 </div>

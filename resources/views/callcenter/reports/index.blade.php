@@ -36,6 +36,9 @@
                         $recallDisabled = $acceptedAssignments->isNotEmpty() || !empty($hasInteractions);
                         @endphp
                         <a id="cc-report-download" href="{{ route('cc.reports.download', $selectedReport->id) }}" class="btn btn-outline-secondary rounded-pill px-4" download data-loader-off="1">Download Excel</a>
+                        @if($isSegmentAdmin)
+                        <a href="{{ route('cc.reports.download_responses', $selectedReport->id) }}" class="btn btn-outline-success rounded-pill px-4" data-loader-off="1">Download with responses</a>
+                        @endif
                         @if(($anyAssigned ?? false) && !($recallDisabled))
                         <!-- Recall modal trigger -->
                         <button type="button" class="btn btn-outline-warning rounded-pill px-3" id="cc-recall-open-btn"

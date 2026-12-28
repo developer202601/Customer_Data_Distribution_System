@@ -24,6 +24,7 @@
                         <a href="{{ route('rb.region.dashboard') }}" class="btn btn-outline-secondary rounded-pill px-4">Back to Dashboard</a>
                         @if(!empty($selectedReport) && $selectedReport->id)
                         <a href="{{ route('rb.reports.download', $selectedReport->id) }}" class="btn btn-outline-success rounded-pill px-4">Download Excel</a>
+                        <a href="{{ route('rb.reports.download_responses', $selectedReport->id) }}" class="btn btn-outline-success rounded-pill px-4">Download with responses</a>
                         @endif
                     </div>
                 </div>

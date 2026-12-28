@@ -1372,6 +1372,44 @@ class ReportController extends Controller
             abort(404, 'Report dataset not found.');
         }
 
+        $scopedRowIds = $this->scopedDownloadRowIds($report);
+
+        $query = MasterDatasetRow::query()->whereIn('id', $scopedRowIds)->orderBy('id');
+        $filename = 'rb_report_' . $report->id . '_' . date('Ymd_His') . ($format === 'csv' ? '.csv' : '.xlsx');
+
+        return $exportService->streamWithSpout($process, $filename, $query, $format);
+    }
+
+    public function downloadWithResponses(int $id, MasterDatasetExportService $exportService): StreamedResponse
+    {
+        $this->ensureRegionalBillingUser();
+        $report = CallCenterReport::regionalBilling()->findOrFail($id);
+
+        $process = $report->process;
+        if (! $process) {
+            abort(404, 'Report dataset not found.');
+        }
+
+        $query = MasterDatasetRow::query()->whereIntegerInRaw('id', $this->scopedDownloadRowIds($report));
+        $filename = 'rb_report_' . $report->id . '_responses_' . date('Ymd_His') . '.xlsx';
+
+        return $exportService->streamWithResponses($process, $report, $filename, $query);
+    }
+
+    /**
+     * Report rows the current admin may download, limited to their RTOM or region.
+     *
+     * @return array<int>
+     */
+    private function scopedDownloadRowIds(CallCenterReport $report): array
+    {
+        $sessionUser = $this->ensureRegionalBillingUser();
+        $assignment = $this->normalizeAssignment($sessionUser['assignment'] ?? null);
+
+        if ($assignment !== 'super' && ! $this->isRtomAdmin($assignment) && ! $this->isRegionAdmin($assignment)) {
+            abort(403, 'Only regional billing administrators can download reports.');
+        }
+
         $reportRowIds = collect($report->row_ids ?? [])->map(fn ($id) => (int) $id)->filter(fn ($id) => $id > 0)->values()->all();
         if (empty($reportRowIds)) {
             abort(404, 'This report has no rows available for download.');
@@ -1389,9 +1427,6 @@ class ReportController extends Controller
             abort(403, 'No visible rows available for download.');
         }
 
-        $sessionUser = $this->ensureRegionalBillingUser();
-        $assignment = $this->normalizeAssignment($sessionUser['assignment'] ?? null);
-
         $scopedRowIds = $visibleRowIds;
 
         if ($this->isRtomAdmin($assignment)) {
@@ -1404,7 +1439,7 @@ class ReportController extends Controller
             }
 
             $scopedRowIds = MasterDatasetRow::query()
-                ->whereIn('id', $visibleRowIds)
+                ->whereIntegerInRaw('id', $visibleRowIds)
                 ->whereRaw('LOWER(TRIM(rtom)) = ?', [strtolower($rtomValue)])
                 ->whereRaw('LOWER(TRIM(region)) = ?', [strtolower($region)])
                 ->pluck('id')
@@ -1415,7 +1450,7 @@ class ReportController extends Controller
             $normalizedRegion = $this->normalizeRegionName($assignment);
 
             $regionRowIds = MasterDatasetRow::query()
-                ->whereIn('id', $visibleRowIds)
+                ->whereIntegerInRaw('id', $visibleRowIds)
                 ->whereRaw('LOWER(TRIM(region)) = ?', [$normalizedRegion])
                 ->pluck('id')
                 ->map(fn ($id) => (int) $id)
@@ -1433,10 +1468,7 @@ class ReportController extends Controller
             abort(403, 'No rows available for download within your scope.');
         }
 
-        $query = MasterDatasetRow::query()->whereIn('id', $scopedRowIds)->orderBy('id');
-        $filename = 'rb_report_' . $report->id . '_' . date('Ymd_His') . ($format === 'csv' ? '.csv' : '.xlsx');
-
-        return $exportService->streamWithSpout($process, $filename, $query, $format);
+        return $scopedRowIds;
     }
 
     public function distributeSupervisor(): RedirectResponse

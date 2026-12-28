@@ -2,10 +2,15 @@
 
 namespace App\Support;
 
+use App\Models\CallCenterReport;
 use App\Models\MasterDatasetProcess;
 use App\Models\MasterDatasetRow;
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use OpenSpout\Common\Entity\Cell as SpoutCell;
+use OpenSpout\Common\Entity\Cell\StringCell as SpoutStringCell;
 use OpenSpout\Common\Entity\Row as SpoutRow;
 use OpenSpout\Reader\CSV\Reader as SpoutCsvReader;
 use OpenSpout\Writer\CSV\Writer as SpoutCsvWriter;
@@ -142,6 +147,156 @@ class MasterDatasetExportService
         ]);
     }
 
+    /**
+     * Stream a workbook with one row per account (including its latest caller
+     * response) and a second sheet listing every response in the report.
+     */
+    public function streamWithResponses(
+        MasterDatasetProcess $process,
+        CallCenterReport $report,
+        string $filename,
+        Builder $query
+    ): StreamedResponse {
+        $columns = $this->exportColumnsWithArrearsLabel($query);
+        $activeColumns = array_keys($columns);
+        $selectColumns = array_values(array_filter($activeColumns, fn ($column) => $column !== 'dataset_month'));
+        // exclusion_reason is only exported for rows flagged as excluded.
+        array_push($selectColumns, 'id', 'excluded');
+
+        return response()->streamDownload(function () use ($process, $report, $query, $columns, $activeColumns, $selectColumns) {
+            // Large segments can take longer than the default web request limit.
+            set_time_limit(0);
+
+            $chunkSize = 2000;
+            $writer = new SpoutXlsxWriter;
+            $writer->openToFile('php://output');
+
+            $writer->getCurrentSheet()->setName('Accounts');
+            $writer->addRow($this->textSafeRow([...array_values($columns), ...self::LATEST_RESPONSE_HEADERS]));
+
+            (clone $query)->select($selectColumns)->chunkById($chunkSize, function ($rows) use ($writer, $process, $report, $activeColumns) {
+                $responses = $this->responsesForRows($report, $rows->modelKeys());
+
+                foreach ($rows as $row) {
+                    $values = [];
+                    foreach ($activeColumns as $attribute) {
+                        $values[] = $this->formatValue($process, $row, $attribute);
+                    }
+
+                    $rowResponses = $responses->get($row->id);
+                    $latest = $rowResponses?->last();
+
+                    array_push(
+                        $values,
+                        $rowResponses?->count() ?? 0,
+                        $latest?->outcome,
+                        $latest?->outcome_detail,
+                        $latest?->note,
+                        $latest ? $this->responseAgent($latest) : null,
+                        $latest?->created_at,
+                        ...($latest ? $this->responsePaymentValues($latest) : [null, null, null, null])
+                    );
+
+                    $writer->addRow($this->textSafeRow($values));
+                }
+            });
+
+            $writer->addNewSheetAndMakeItCurrent()->setName('Responses');
+            $writer->addRow($this->textSafeRow(self::RESPONSE_HEADERS));
+
+            $identityColumns = ['id', 'account_num', 'customer_ref', 'address_name', 'region', 'rtom'];
+            (clone $query)->select($identityColumns)->chunkById($chunkSize, function ($rows) use ($writer, $report) {
+                $responses = $this->responsesForRows($report, $rows->modelKeys());
+
+                foreach ($rows as $row) {
+                    foreach ($responses->get($row->id, []) as $response) {
+                        $writer->addRow($this->textSafeRow([
+                            $row->account_num,
+                            $row->customer_ref,
+                            $row->address_name,
+                            $row->region,
+                            $row->rtom,
+                            $response->created_at,
+                            $this->responseAgent($response),
+                            $response->outcome,
+                            $response->outcome_detail,
+                            $response->note,
+                            ...$this->responsePaymentValues($response),
+                        ]));
+                    }
+                }
+            });
+
+            $writer->close();
+        }, $filename, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        ]);
+    }
+
+    /**
+     * Caller responses for the given dataset rows, oldest first, keyed by row id.
+     * Joined through every assignment so responses survive a reassignment.
+     *
+     * @param  array<int>  $rowIds
+     */
+    private function responsesForRows(CallCenterReport $report, array $rowIds): Collection
+    {
+        return DB::table('call_center_interactions as i')
+            ->join('call_center_row_assignments as a', 'a.id', '=', 'i.assignment_id')
+            ->leftJoin('users as u', 'u.id', '=', 'i.agent_id')
+            ->where('a.call_center_report_id', $report->id)
+            ->where('a.report_type', $report->report_type)
+            ->whereIntegerInRaw('a.master_dataset_row_id', $rowIds)
+            ->orderBy('i.created_at')
+            ->orderBy('i.id')
+            ->get([
+                'a.master_dataset_row_id',
+                'i.agent_id',
+                'i.outcome',
+                'i.outcome_detail',
+                'i.note',
+                'i.payment_expected_at',
+                'i.paid',
+                'i.payment_date',
+                'i.paid_amount',
+                'i.created_at',
+                'u.name as agent_name',
+                'u.username as agent_username',
+            ])
+            ->groupBy('master_dataset_row_id');
+    }
+
+    private function responseAgent(object $response): ?string
+    {
+        $label = $response->agent_name ?: $response->agent_username;
+
+        return $label ?: ($response->agent_id ? 'Agent #'.$response->agent_id : null);
+    }
+
+    private function responsePaymentValues(object $response): array
+    {
+        return [
+            $this->formatDate($response->payment_expected_at),
+            $response->paid ? 'Yes' : 'No',
+            $this->formatDate($response->payment_date),
+            $response->paid_amount !== null ? number_format((float) $response->paid_amount, 2, '.', '') : null,
+        ];
+    }
+
+    /**
+     * Build a row whose strings are always text: Row::fromValues() would turn
+     * caller-entered text starting with "=" into a live formula.
+     */
+    private function textSafeRow(array $values): SpoutRow
+    {
+        return new SpoutRow(array_map(
+            fn ($value) => is_string($value) && $value !== ''
+                ? new SpoutStringCell(mb_substr($value, 0, self::XLSX_MAX_CELL_LENGTH), null)
+                : SpoutCell::fromValue($value),
+            $values
+        ));
+    }
+
     public function streamCsvAsXlsx(
         Filesystem $disk,
         string $csvPath,
@@ -208,6 +363,38 @@ class MasterDatasetExportService
 
         return [$tempFile, true];
     }
+
+    private const XLSX_MAX_CELL_LENGTH = 32767;
+
+    private const LATEST_RESPONSE_HEADERS = [
+        'RESPONSE_COUNT',
+        'LATEST_OUTCOME',
+        'LATEST_OUTCOME_DETAIL',
+        'LATEST_NOTE',
+        'LATEST_RESPONSE_BY',
+        'LATEST_RESPONSE_AT',
+        'PAYMENT_EXPECTED_AT',
+        'PAID',
+        'PAYMENT_DATE',
+        'PAID_AMOUNT',
+    ];
+
+    private const RESPONSE_HEADERS = [
+        'ACCOUNT_NUM',
+        'CUSTOMER_REF',
+        'ADDRESS_NAME',
+        'REGION',
+        'RTOM',
+        'RESPONSE_AT',
+        'RESPONSE_BY',
+        'OUTCOME',
+        'OUTCOME_DETAIL',
+        'NOTE',
+        'PAYMENT_EXPECTED_AT',
+        'PAID',
+        'PAYMENT_DATE',
+        'PAID_AMOUNT',
+    ];
 
     private const EXPORT_COLUMNS = [
         'run_date_raw' => 'RUN_DATE',

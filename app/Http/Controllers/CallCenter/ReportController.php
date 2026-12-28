@@ -9,6 +9,7 @@ use App\Models\CallCenterInteraction;
 use App\Models\CallCenterReport;
 use App\Models\CallCenter\CallCenterUser;
 use App\Models\DatasetExport;
+use App\Models\MasterDatasetRow;
 use App\Models\User;
 use App\Support\MasterDatasetExportService;
 use Carbon\CarbonPeriod;
@@ -143,12 +144,7 @@ class ReportController extends Controller
 
         // For segment admins, restrict distributable count to their bucket rows only
         if ($isSegmentAdmin && $selectedReport && ! empty($allowedRowIds)) {
-            $bucketLabel = match ($sessionAssignment) {
-                'segment_ccs' => 'call center staff',
-                'segment_cc'  => 'call center',
-                'segment_s'   => 'staff',
-                default       => '',
-            };
+            $bucketLabel = $this->segmentBucketLabel($sessionAssignment);
             if ($bucketLabel !== '') {
                 $bucketRowIds = \App\Models\MasterDatasetRow::whereIn('id', $allowedRowIds)
                     ->whereRaw('LOWER(TRIM(assigned_to)) = ?', [$bucketLabel])
@@ -290,6 +286,44 @@ class ReportController extends Controller
         return Storage::disk($disk)->download($path, $export->filename, [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         ]);
+    }
+
+    public function downloadWithResponses(int $id, MasterDatasetExportService $exportService): StreamedResponse
+    {
+        $bucketLabel = $this->segmentBucketLabel(strtolower(trim((string) (session('user.assignment') ?? ''))));
+        if ($bucketLabel === '') {
+            abort(403, 'Only segment admins can download caller responses.');
+        }
+
+        $report = CallCenterReport::callCenter()->findOrFail($id);
+
+        $process = $report->process;
+        if (! $process) {
+            abort(404, 'Report dataset not found.');
+        }
+
+        $rowIds = array_map('intval', $report->row_ids ?? []);
+        $query = MasterDatasetRow::query()
+            ->whereIntegerInRaw('id', $rowIds)
+            ->whereRaw('LOWER(TRIM(assigned_to)) = ?', [$bucketLabel]);
+
+        if (! (clone $query)->exists()) {
+            abort(404, 'No rows available for your segment in this report.');
+        }
+
+        $filename = 'cc_report_' . $report->id . '_responses_' . date('Ymd_His') . '.xlsx';
+
+        return $exportService->streamWithResponses($process, $report, $filename, $query);
+    }
+
+    private function segmentBucketLabel(string $assignment): string
+    {
+        return match ($assignment) {
+            'segment_ccs' => 'call center staff',
+            'segment_cc'  => 'call center',
+            'segment_s'   => 'staff',
+            default       => '',
+        };
     }
 
     public function history(): View|\Illuminate\Http\RedirectResponse

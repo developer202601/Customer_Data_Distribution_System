@@ -47,6 +47,7 @@
                                         <td>
                                             <a href="{{ route('rb.reports.summary', $report) }}" class="btn btn-sm btn-outline-primary">View</a>
                                             <a href="{{ route('rb.reports.download', $report->id) }}" class="btn btn-sm btn-outline-success">Download</a>
+                                            <a href="{{ route('rb.reports.download_responses', $report->id) }}" class="btn btn-sm btn-outline-success" data-loader-off="1">Download with responses</a>
                                         </td>
                                     </tr>
                                 @endforeach

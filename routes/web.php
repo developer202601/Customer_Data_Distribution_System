@@ -163,6 +163,7 @@ Route::middleware('session.auth')->group(function () {
             Route::get('/reports/{report}/recall/preview', [\App\Http\Controllers\CallCenter\AssignmentController::class, 'recallPreview'])->name('reports.recall.preview');
             Route::post('/reports/{report}/reassign', [\App\Http\Controllers\CallCenter\AssignmentController::class, 'reassign'])->name('reports.reassign');
             Route::get('/reports/{report}/download', [CallCenterReportController::class, 'download'])->name('reports.download');
+            Route::get('/reports/{report}/download-responses', [CallCenterReportController::class, 'downloadWithResponses'])->name('reports.download_responses');
 
             // Super admin segment management routes (replaces cc.super.regions)
             Route::get('/segments', [\App\Http\Controllers\CallCenter\SuperAdminController::class, 'indexSegments'])->name('super.segments');
@@ -245,6 +246,7 @@ Route::middleware('session.auth')->group(function () {
             Route::get('/reports/{report}/recall/preview', [\App\Http\Controllers\RegionalBilling\AssignmentController::class, 'recallPreview'])->name('reports.recall.preview');
             Route::post('/reports/{report}/reassign', [\App\Http\Controllers\RegionalBilling\AssignmentController::class, 'reassign'])->name('reports.reassign');
             Route::get('/reports/{report}/download', [\App\Http\Controllers\RegionalBilling\ReportController::class, 'download'])->name('reports.download');
+            Route::get('/reports/{report}/download-responses', [\App\Http\Controllers\RegionalBilling\ReportController::class, 'downloadWithResponses'])->name('reports.download_responses');
         });
     });
 });

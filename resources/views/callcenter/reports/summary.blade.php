@@ -24,6 +24,9 @@
                         @if(str_starts_with(session('user')['assignment'] ?? '', 'supervisor_'))
                         <a href="{{ route('cc.reports') }}" class="btn btn-outline-secondary btn-sm">Active report</a>
                         @endif
+                        @if(str_starts_with(session('user')['assignment'] ?? '', 'segment_'))
+                        <a href="{{ route('cc.reports.download_responses', $report->id) }}" class="btn btn-outline-success btn-sm" data-loader-off="1">Download with responses</a>
+                        @endif
                         <a href="{{ route('cc.reports.history') }}" class="btn btn-secondary btn-sm">Back to history</a>
                     </div>
                 </div>

@@ -13,7 +13,9 @@ use Tests\TestCase;
 
 /**
  * Builds only the tables it needs: some migrations are MySQL-only and cannot
- * run on the SQLite test database.
+ * run on SQLite. The connection is pinned to its own in-memory database because
+ * CI overrides phpunit.xml with an already migrated MySQL one, and these tables
+ * must never be created in whichever database happens to be configured.
  */
 class ReportResponsesDownloadTest extends TestCase
 {
@@ -24,6 +26,15 @@ class ReportResponsesDownloadTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        config([
+            'database.connections.report_responses_test' => [
+                'driver' => 'sqlite',
+                'database' => ':memory:',
+                'prefix' => '',
+            ],
+            'database.default' => 'report_responses_test',
+        ]);
 
         $this->createTables();
         $this->seedData();

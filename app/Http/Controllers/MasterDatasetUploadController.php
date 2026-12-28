@@ -24,7 +24,7 @@ use Throwable;
 
 class MasterDatasetUploadController extends Controller
 {
-    private const MASTER_MAX_BYTES = 72428800;
+    private const MASTER_MAX_BYTES = 150 * 1024 * 1024;
     private const CHUNK_BYTES = 2097152;
     private const STAGED_UPLOAD_SESSION_KEY = 'master.dataset.staged_upload';
     private const FAILURE_CACHE_PREFIX = 'master.dataset.failure.user.';
@@ -158,6 +158,8 @@ class MasterDatasetUploadController extends Controller
             'file_name' => 'required|string',
             'file_size' => 'required|integer|min:1|max:' . self::MASTER_MAX_BYTES,
             'mime_type' => 'nullable|string',
+        ], [
+            'file_size.max' => 'The master workbook must not be larger than ' . intdiv(self::MASTER_MAX_BYTES, 1024 * 1024) . ' MB.',
         ]);
 
         if (! Str::endsWith(strtolower($data['file_name']), '.xlsx')) {

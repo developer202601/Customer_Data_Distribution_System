@@ -75,5 +75,5 @@ Tests use SQLite `:memory:` (`phpunit.xml`), while production/CI use MySQL. Some
 
 - `.kilo/worktrees/veil-market` is a full duplicate worktree. Never edit it or search it for the "real" source.
 - Root `check_*.php`, `.tinker_*.php`, `chat_*.md`, and `change req.txt` are scratch/requirements artifacts, not application entrypoints (`chat_*` is gitignored).
-- `.github/workflows/cicd.yml` is the authoritative CI/deploy pipeline; `bitbucket-pipelines.yml` is a near-duplicate legacy config.
+- `.github/workflows/cicd.yml` is the authoritative CI/deploy pipeline; `bitbucket-pipelines.yml` is a near-duplicate legacy config. Do not edit any of CI/deploy pipelines.
 - `ProcessFileController` is a legacy queue-based uploader that now returns a "replaced by Master Dataset workflow" error. Do not extend it.

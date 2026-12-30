@@ -274,7 +274,12 @@ class MasterDatasetImporter
             throw new ProcessCanceledException('Dataset processing canceled by user.');
         }
 
-        if ($process->status === MasterDatasetProcessStatus::READY || $process->status === MasterDatasetProcessStatus::AWAITING_EXCLUSIONS) {
+        // Rows are already ingested in these states; never reload the workbook.
+        if (in_array($process->status, [
+            MasterDatasetProcessStatus::READY,
+            MasterDatasetProcessStatus::AWAITING_EXCLUSIONS,
+            MasterDatasetProcessStatus::EXCLUSIONS_APPLYING,
+        ], true)) {
             return $process->fresh();
         }
         /*

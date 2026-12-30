@@ -59,6 +59,11 @@ class ProcessConfirmController extends Controller
             ]);
         }
 
+        // Exclusions have not been submitted yet, or the last attempt failed and can be retried.
+        if ($process->status === MasterDatasetProcessStatus::AWAITING_EXCLUSIONS) {
+            return redirect()->route('process.exclusions.create');
+        }
+
         // If the user already confirmed and processing resumed, show the running page instead of looping on wait.
         $postConfirmStatuses = [
             MasterDatasetProcessStatus::VIP_CHECKING,
@@ -125,9 +130,14 @@ class ProcessConfirmController extends Controller
             ? MasterDatasetProcess::find($sessionProcessId)
             : null;
 
+        // Keep the dataset the user explicitly opened, even if they own a newer one.
+        if ($sessionProcess) {
+            return $sessionProcess;
+        }
+
         $sessionUserId = (int) data_get($request->session()->get('user'), 'id', 0);
         if ($sessionUserId <= 0) {
-            return $sessionProcess;
+            return null;
         }
 
         $latest = MasterDatasetProcess::query()
@@ -135,16 +145,11 @@ class ProcessConfirmController extends Controller
             ->orderByDesc('id')
             ->first();
 
-        if (! $latest) {
-            return $sessionProcess;
-        }
-
-        if (! $sessionProcess || $latest->id > $sessionProcess->id) {
+        if ($latest) {
             $request->session()->put('master.dataset.process_id', $latest->id);
-            return $latest;
         }
 
-        return $sessionProcess;
+        return $latest;
     }
 
     public function store(

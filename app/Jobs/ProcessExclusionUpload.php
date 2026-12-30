@@ -3,7 +3,9 @@
 namespace App\Jobs;
 
 use App\Exceptions\ProcessCanceledException;
+use App\Jobs\Middleware\TrackDatasetJob;
 use App\Models\MasterDatasetProcess;
+use App\Support\DatasetJobTracker;
 use App\Support\MasterDatasetExportCoordinator;
 use App\Support\MasterDatasetProcessStatus;
 use App\Support\MasterDatasetWorkflowService;
@@ -17,6 +19,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Http\UploadedFile as IlluminateUploadedFile;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Throwable;
 
@@ -24,8 +27,7 @@ class ProcessExclusionUpload implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    private const FAILURE_CACHE_TTL_SECONDS = 7200;
-    private const VALIDATION_REPORT_CACHE_PREFIX = 'master.dataset.validation_report.';
+    private const MAX_REPORTED_ERRORS = 20;
     private const QUEUE_STATUS_CACHE_PREFIX = 'master:ingest:queue:';
     private const DURATION_CACHE_KEY = 'master:ingest:durations';
     private const DURATION_CACHE_MAX = 20;
@@ -44,6 +46,11 @@ class ProcessExclusionUpload implements ShouldQueue
         private array $userContext,
     ) {}
 
+    public function middleware(): array
+    {
+        return [new TrackDatasetJob($this->processId, DatasetJobTracker::EXCLUSIONS)];
+    }
+
     public function handle(MasterDatasetWorkflowService $workflowService, MasterDatasetExportCoordinator $exportCoordinator): void
     {
         // Increase limits for large workbooks processed in this queued job.
@@ -58,6 +65,29 @@ class ProcessExclusionUpload implements ShouldQueue
 
         if (! $process) {
             Log::warning("Process {$this->processId} no longer exists when running exclusions job.");
+            $this->cleanup();
+
+            return;
+        }
+
+        // The worker died after the exclusions were saved; only the last step is left.
+        if ($process->status === MasterDatasetProcessStatus::EXCLUSIONS_APPLIED) {
+            MasterDatasetProcessStatus::set($process, MasterDatasetProcessStatus::WAITING_CONFIRMATION);
+            $this->cleanup();
+
+            return;
+        }
+
+        // A repeated or late job must never re-run a dataset that has already moved on.
+        if (! in_array($process->status, [
+            MasterDatasetProcessStatus::AWAITING_EXCLUSIONS,
+            MasterDatasetProcessStatus::EXCLUSIONS_APPLYING,
+        ], true)) {
+            Log::warning('Exclusion job skipped; dataset is not awaiting exclusions.', [
+                'process_id' => $process->id,
+                'status' => $process->status,
+            ]);
+            $this->clearQueueStatus($process->id);
             $this->cleanup();
 
             return;
@@ -101,6 +131,13 @@ class ProcessExclusionUpload implements ShouldQueue
         ]);
 
         try {
+            // Never continue without exclusions the user actually submitted.
+            if (count($uploadedFiles) !== count($this->files)) {
+                throw ValidationException::withMessages([
+                    'exclusions' => 'The uploaded exclusion files are no longer available. Please upload them again.',
+                ]);
+            }
+
             if (! empty($uploadedFiles)) {
                 $workflowService->ingestAndApplyExclusions($process, $uploadedFiles, $this->userContext);
             } else {
@@ -127,16 +164,12 @@ class ProcessExclusionUpload implements ShouldQueue
                 'exception' => $exception,
             ]);
 
-            if ($process) {
-                $failurePayload = $this->buildFailurePayload($process, $exception);
-                $this->cacheFailurePayloadForUser($process, $failurePayload);
-                $this->purgeFailedProcess($process);
-            }
-
-            throw $exception;
+            // Fail without automatic retries: the user corrects the files and resubmits.
+            $this->fail($exception);
         } finally {
             if ($lock) {
                 $lock->release();
+                app(DatasetJobTracker::class)->forgetSlot($this->processId);
             }
 
             if ($startedAt !== null) {
@@ -154,6 +187,8 @@ class ProcessExclusionUpload implements ShouldQueue
         for ($slot = 1; $slot <= self::MAX_CONCURRENT_INGESTS; $slot++) {
             $lock = Cache::lock('master:ingest:slot:' . $slot, self::LOCK_TTL_SECONDS);
             if ($lock->get()) {
+                app(DatasetJobTracker::class)->rememberSlot($this->processId, 'master:ingest:slot:' . $slot, $lock->owner(), self::LOCK_TTL_SECONDS);
+
                 return [$lock, $slot];
             }
         }
@@ -221,122 +256,6 @@ class ProcessExclusionUpload implements ShouldQueue
         Cache::put(self::DURATION_CACHE_KEY, $durations, now()->addDays(7));
     }
 
-    private function buildFailurePayload(MasterDatasetProcess $process, Throwable $exception): array
-    {
-        $masterErrors = [];
-        $exclusionErrors = [];
-        $generalErrors = [];
-
-        if ($exception instanceof ValidationException) {
-            $validationErrors = $exception->errors();
-            $masterErrors = collect($validationErrors['upload'] ?? [])->filter()->values()->all();
-            $exclusionErrors = collect($validationErrors['exclusions'] ?? [])->filter()->values()->all();
-
-            $remaining = collect($validationErrors)
-                ->except(['upload', 'exclusions'])
-                ->flatten()
-                ->filter()
-                ->values()
-                ->all();
-
-            $generalErrors = $remaining;
-        }
-
-        if (empty($masterErrors) && empty($exclusionErrors) && empty($generalErrors)) {
-            $rawMessage = trim((string) $exception->getMessage());
-
-            if (str_contains($rawMessage, 'No query results for model [App\\Models\\MasterDatasetProcess]')) {
-                $masterErrors = ['Dataset process record could not be found, please re-upload the master file.'];
-            } else {
-                $generalErrors = [$rawMessage ?: 'Processing failed.'];
-            }
-        }
-
-        $token = (string) ($process->token ?? '');
-        $disk = (string) ($process->storage_disk ?: config('filesystems.default', 'local'));
-        $reportRelativePath = $token !== ''
-            ? 'validation-reports/master/' . $token . '/master-validation-errors.csv'
-            : null;
-
-        $reportExists = false;
-        if ($reportRelativePath) {
-            try {
-                $reportExists = Storage::disk($disk)->exists($reportRelativePath);
-            } catch (Throwable) {
-                $reportExists = false;
-            }
-        }
-
-        // Use a relative URL so it works regardless of APP_URL/port.
-        $reportDownloadUrl = ($token !== '' && $reportExists)
-            ? route('master.validation.report.download', ['token' => $token], false)
-            : null;
-
-        return [
-            'master_file' => basename((string) ($process->master_archive_path ?: 'master archive')),
-            'master_errors' => array_slice($masterErrors, 0, 20),
-            'exclusion_errors' => array_slice($exclusionErrors, 0, 20),
-            'general_errors' => array_slice($generalErrors, 0, 20),
-            'token' => $token,
-            'validation_report' => $reportRelativePath && $reportDownloadUrl ? [
-                'disk' => $disk,
-                'path' => $reportRelativePath,
-                'download_url' => $reportDownloadUrl,
-            ] : null,
-            'created_at' => now()->toIso8601String(),
-        ];
-    }
-
-    private function cacheFailurePayloadForUser(MasterDatasetProcess $process, array $payload): void
-    {
-        $userId = (int) ($process->user_id ?? ($this->userContext['id'] ?? 0));
-        if ($userId <= 0) {
-            return;
-        }
-
-        Cache::put(
-            'master.dataset.failure.user.' . $userId,
-            $payload,
-            now()->addSeconds(self::FAILURE_CACHE_TTL_SECONDS)
-        );
-
-        $token = (string) ($payload['token'] ?? '');
-        $report = $payload['validation_report'] ?? null;
-
-        if ($token !== '' && is_array($report) && ! empty($report['path']) && ! empty($report['disk'])) {
-            Cache::put(
-                self::VALIDATION_REPORT_CACHE_PREFIX . $token,
-                [
-                    'user_id' => $userId,
-                    'disk' => (string) $report['disk'],
-                    'path' => (string) $report['path'],
-                ],
-                now()->addSeconds(self::FAILURE_CACHE_TTL_SECONDS)
-            );
-        }
-    }
-
-    private function purgeFailedProcess(MasterDatasetProcess $process): void
-    {
-        $diskName = $process->storage_disk ?: config('filesystems.default', 'local');
-        $disk = Storage::disk($diskName);
-        $token = (string) ($process->token ?? '');
-
-        if ($process->master_archive_path) {
-            $disk->delete($process->master_archive_path);
-        }
-
-        if ($process->master_workbook_path) {
-            $disk->delete($process->master_workbook_path);
-        }
-
-        if ($token !== '') {
-            $disk->deleteDirectory('exports/' . $token);
-        }
-
-        $process->delete();
-    }
-
     private function cleanup(): void
     {
         foreach ($this->files as $file) {
@@ -344,54 +263,34 @@ class ProcessExclusionUpload implements ShouldQueue
         }
     }
 
+    /**
+     * Keep the ingested dataset and reopen the exclusions step so the user can retry.
+     */
     public function failed(?Throwable $exception): void
     {
-        $process = MasterDatasetProcess::find($this->processId);
-        if (! $process) {
-            $this->cleanup();
+        $this->clearQueueStatus($this->processId);
 
-            return;
-        }
-
-        if ($process->status === MasterDatasetProcessStatus::CANCELED) {
-            $this->cleanup();
-            return;
-        }
-
-        if ($process->status === MasterDatasetProcessStatus::CANCELED) {
-            $this->cleanup();
-            return;
-        }
-
-        $message = $this->limitFailureReason((string) ($exception?->getMessage() ?? 'Exclusion processing failed.'));
-        $wrapped = ValidationException::withMessages([
-            'exclusions' => [$message],
-        ]);
-
-        Log::error('Exclusion job failed in failed() handler', [
-            'process_id' => $this->processId,
-            'message' => $message,
-            'exception' => $exception,
-        ]);
-
-        $failurePayload = $this->buildFailurePayload($process, $wrapped);
-        $this->cacheFailurePayloadForUser($process, $failurePayload);
-
-        MasterDatasetProcessStatus::set($process, MasterDatasetProcessStatus::FAILED);
-        $process->update([
-            'failure_reason' => $message,
-        ]);
+        MasterDatasetProcess::query()
+            ->whereKey($this->processId)
+            ->whereIn('status', [
+                MasterDatasetProcessStatus::AWAITING_EXCLUSIONS,
+                MasterDatasetProcessStatus::EXCLUSIONS_APPLYING,
+                MasterDatasetProcessStatus::EXCLUSIONS_APPLIED,
+            ])
+            ->update([
+                'status' => MasterDatasetProcessStatus::AWAITING_EXCLUSIONS,
+                'failure_reason' => $this->failureReason($exception),
+            ]);
 
         $this->cleanup();
     }
 
-    private function limitFailureReason(string $message): string
+    private function failureReason(?Throwable $exception): string
     {
-        $message = trim($message);
-        if ($message === '') {
-            return 'Exclusion processing failed.';
-        }
+        $messages = $exception instanceof ValidationException
+            ? collect($exception->errors())->flatten()->filter()->take(self::MAX_REPORTED_ERRORS)->implode("\n")
+            : trim((string) $exception?->getMessage());
 
-        return substr($message, 0, 255);
+        return Str::limit($messages !== '' ? $messages : 'Exclusion processing failed.', 4000);
     }
 }

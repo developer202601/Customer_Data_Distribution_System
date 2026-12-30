@@ -3,7 +3,9 @@
 namespace App\Jobs;
 
 use App\Exceptions\ProcessCanceledException;
+use App\Jobs\Middleware\TrackDatasetJob;
 use App\Models\MasterDatasetProcess;
+use App\Support\DatasetJobTracker;
 use App\Support\MasterDatasetExportCoordinator;
 use App\Support\MasterDatasetProcessStatus;
 use App\Support\MasterDatasetWorkflowService;
@@ -19,11 +21,21 @@ class ProcessAssignmentJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
+    /** A crashed job may be restarted, but an ordinary error fails it immediately. */
+    public int $tries = 3;
+
+    public int $maxExceptions = 1;
+
     public function __construct(
         private int $processId,
         private array $configOverrides,
         private array $userContext = [],
     ) {}
+
+    public function middleware(): array
+    {
+        return [new TrackDatasetJob($this->processId, DatasetJobTracker::ASSIGNMENT)];
+    }
 
     public function handle(
         MasterDatasetWorkflowService $workflowService,

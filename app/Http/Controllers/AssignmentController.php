@@ -7,6 +7,7 @@ use App\Models\Configurations;
 use App\Models\DatasetExport;
 use App\Models\MasterDatasetProcess;
 use App\Models\MasterDatasetRow;
+use App\Support\DatasetJobTracker;
 use App\Support\MasterDatasetAssignmentConfiguration;
 use App\Support\MasterDatasetCancellation;
 use App\Support\MasterDatasetExportCoordinator;
@@ -462,6 +463,8 @@ class AssignmentController extends Controller
                 'redirect_url' => route('master.upload.create'),
             ], 409);
         }
+
+        app(DatasetJobTracker::class)->recover($process);
 
         if ($process->status === MasterDatasetProcessStatus::WAITING_CONFIRMATION) {
             return response()->json([

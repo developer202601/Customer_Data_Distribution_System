@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\MasterDatasetProcess;
+use App\Support\DatasetJobTracker;
 use App\Support\MasterDatasetProcessStatus;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -125,6 +126,7 @@ class ProcessStatusController extends Controller
         $processId = $process->id;
 
         $process->refresh();
+        app(DatasetJobTracker::class)->recover($process);
         $freshStatus = $process->status;
         $queueState = $this->resolveQueueState($process->id);
 
@@ -162,6 +164,17 @@ class ProcessStatusController extends Controller
                 'progress' => 100,
                 'message' => (string) ($process->failure_reason ?: MasterDatasetProcessStatus::getFriendlyName($freshStatus)),
                 'redirect_url' => route('master.upload.create'),
+                'last_updated_at' => $process->updated_at?->toIso8601String(),
+            ], 200];
+        }
+
+        // The exclusion job failed; the dataset is kept, so send the user back to retry.
+        if ($freshStatus === MasterDatasetProcessStatus::AWAITING_EXCLUSIONS && $process->failure_reason) {
+            return [[
+                'status' => $freshStatus,
+                'progress' => 0,
+                'message' => (string) $process->failure_reason,
+                'redirect_url' => route('process.exclusions.create'),
                 'last_updated_at' => $process->updated_at?->toIso8601String(),
             ], 200];
         }
@@ -212,6 +225,7 @@ class ProcessStatusController extends Controller
             $queueState
             && in_array($freshStatus, [
                 MasterDatasetProcessStatus::AWAITING_EXCLUSIONS,
+                MasterDatasetProcessStatus::EXCLUSIONS_APPLYING,
                 MasterDatasetProcessStatus::VALIDATING,
             ], true)
         ) {
@@ -420,9 +434,14 @@ class ProcessStatusController extends Controller
             ? MasterDatasetProcess::find($sessionProcessId)
             : null;
 
+        // Keep the dataset the user explicitly opened, even if they own a newer one.
+        if ($sessionProcess) {
+            return $sessionProcess;
+        }
+
         $sessionUserId = (int) data_get($request->session()->get('user'), 'id', 0);
         if ($sessionUserId <= 0) {
-            return $sessionProcess;
+            return null;
         }
 
         $latest = MasterDatasetProcess::query()
@@ -430,15 +449,10 @@ class ProcessStatusController extends Controller
             ->orderByDesc('id')
             ->first();
 
-        if (! $latest) {
-            return $sessionProcess;
-        }
-
-        if (! $sessionProcess || $latest->id > $sessionProcess->id) {
+        if ($latest) {
             $request->session()->put('master.dataset.process_id', $latest->id);
-            return $latest;
         }
 
-        return $sessionProcess;
+        return $latest;
     }
 }

@@ -20,7 +20,6 @@ use Illuminate\Support\Str;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
-use RuntimeException;
 use Tests\TestCase;
 
 class ExclusionFlowTest extends TestCase
@@ -30,9 +29,15 @@ class ExclusionFlowTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        if (config('database.default') !== 'sqlite' || DB::connection()->getDatabaseName() !== ':memory:') {
-            throw new RuntimeException('not in-memory db');
-        }
+        // Choose the database here: CI environment variables override phpunit.xml.
+        config([
+            'database.connections.exclusion_flow_test' => [
+                'driver' => 'sqlite',
+                'database' => ':memory:',
+                'prefix' => '',
+            ],
+            'database.default' => 'exclusion_flow_test',
+        ]);
         Storage::fake('local');
         config(['filesystems.default' => 'local']);
         $dec = ['latest_bill_mny', 'new_arrears_value', 'payments_value', 'new_arrears_secondary_value', 'credit_score', 'last_payment_amount', 'outstanding_balance'];

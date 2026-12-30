@@ -186,6 +186,7 @@ class RegionAdminController extends Controller
             ->count();
 
         $recentReports = CallCenterReport::regionalBilling()
+            ->withoutRowIds()
             ->whereHas('assignments.row', function ($query) use ($region) {
                 $query->where('region', $region);
             })

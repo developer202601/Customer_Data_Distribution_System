@@ -222,8 +222,8 @@ class ReportController extends Controller
         // Fetch regional billing reports that have rows for this RTOM and region
         $reports = CallCenterReport::regionalBilling()
             ->with('process')
-            ->orderByDesc('created_at')
             ->get()
+            ->sortByDesc('created_at') // sorted here: row_ids is too large for MySQL's sort buffer
             ->filter(function (CallCenterReport $report) use ($rtomValue, $region) {
                 $rowIds = collect($report->row_ids ?? [])->map(fn($id) => (int) $id)->filter(fn($id) => $id > 0)->values()->all();
                 if (empty($rowIds)) {
@@ -287,6 +287,7 @@ class ReportController extends Controller
         $region = $sessionUser['assignment'] ?? null;
 
         $reports = CallCenterReport::regionalBilling()
+            ->withoutRowIds()
             ->whereHas('assignments.row', function ($query) use ($region) {
                 $this->applyRegionFilter($query, $region);
             })
@@ -571,11 +572,16 @@ class ReportController extends Controller
 
         $reports = collect();
         if ($reviewOptIn && $reviewEnabledAt) {
-            $reports = CallCenterReport::regionalBilling()->with('process')
+            // Sort on ids only: row_ids is too large for MySQL's sort buffer.
+            $recentIds = CallCenterReport::regionalBilling()
                 ->where('created_at', '>=', $reviewEnabledAt)
                 ->orderByDesc('created_at')
                 ->limit(20)
+                ->pluck('id');
+
+            $reports = CallCenterReport::whereIn('id', $recentIds)->with('process')
                 ->get()
+                ->sortByDesc('created_at')
                 ->filter(function (CallCenterReport $candidate) use ($normalizedRegion) {
                     $ids = collect($candidate->row_ids ?? [])->map(fn ($id) => (int) $id)->filter(fn ($id) => $id > 0)->values()->all();
                     if (empty($ids)) {

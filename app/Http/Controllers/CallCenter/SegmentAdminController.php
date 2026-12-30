@@ -75,6 +75,7 @@ class SegmentAdminController extends Controller
         $segmentAdminId = (int) (session('user')['id'] ?? 0);
 
         $latestReport = CallCenterReport::callCenter()
+            ->withoutRowIds()
             ->latest('created_at')
             ->first();
 

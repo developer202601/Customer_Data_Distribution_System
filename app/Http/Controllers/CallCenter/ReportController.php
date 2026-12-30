@@ -33,7 +33,7 @@ class ReportController extends Controller
             return redirect()->route('cc.super.segments');
         }
 
-        $reports = CallCenterReport::callCenter()->with('process')
+        $reports = CallCenterReport::callCenter()->withoutRowIds()->with('process')
             ->orderByDesc('created_at')
             ->get();
 
@@ -46,6 +46,7 @@ class ReportController extends Controller
             }
 
             $selectedReport ??= $reports->first();
+            $selectedReport->refresh(); // loads row_ids, needed below
         }
 
         $rejectedAssignments = $selectedReport
@@ -95,13 +96,13 @@ class ReportController extends Controller
         // Also compute previous-report pending counts for each user so admins can see carry-overs
         $prevPendingCounts = [];
         if ($selectedReport) {
-            $previousReport = CallCenterReport::callCenter()->where('created_at', '<', $selectedReport->created_at)
+            $previousReport = CallCenterReport::callCenter()->withoutRowIds()->where('created_at', '<', $selectedReport->created_at)
                 ->orderByDesc('created_at')
                 ->first();
 
             if (! $previousReport && $selectedReport->dataset_month) {
                 $prevMonth = (string) $selectedReport->dataset_month;
-                $previousReport = CallCenterReport::callCenter()->whereNotNull('dataset_month')
+                $previousReport = CallCenterReport::callCenter()->withoutRowIds()->whereNotNull('dataset_month')
                     ->where('dataset_month', '<', $prevMonth)
                     ->orderByDesc('dataset_month')
                     ->first();
@@ -333,7 +334,7 @@ class ReportController extends Controller
             return redirect()->route('cc.super.segments');
         }
 
-        $reports = CallCenterReport::callCenter()->with('process')
+        $reports = CallCenterReport::callCenter()->withoutRowIds()->with('process')
             ->orderByDesc('created_at')
             ->get();
 
@@ -490,7 +491,7 @@ class ReportController extends Controller
         $earliestAssignment = $assignments->whereNotNull('created_at')->min('created_at');
         $reportStart = Carbon::parse($earliestAssignment ?? $report->created_at ?? Carbon::now())->startOfDay();
 
-        $nextReport = CallCenterReport::callCenter()->where('created_at', '>', $report->created_at)
+        $nextReport = CallCenterReport::callCenter()->withoutRowIds()->where('created_at', '>', $report->created_at)
             ->orderBy('created_at')
             ->first();
 

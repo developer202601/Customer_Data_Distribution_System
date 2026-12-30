@@ -16,7 +16,10 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        // Scoped: read once per request or queued job, however many views are rendered.
+        $this->app->scoped('outstanding_threshold', function (): int {
+            return (int) Configurations::where('config_name', 'outstanding_threshold')->value('value');
+        });
     }
 
     /**
@@ -27,8 +30,7 @@ class AppServiceProvider extends ServiceProvider
         $this->ensureSessionStoreAvailable();
 
         View::composer('*', function ($view) {
-            $threshold = Configurations::where('config_name', 'outstanding_threshold')->value('value');
-            $view->with('outstandingThreshold', $threshold !== null ? (int) $threshold : 0);
+            $view->with('outstandingThreshold', app('outstanding_threshold'));
         });
     }
 

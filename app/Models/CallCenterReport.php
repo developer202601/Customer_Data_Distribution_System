@@ -39,6 +39,26 @@ class CallCenterReport extends Model
         return $query->where('report_type', self::REPORT_TYPE_REGIONAL_BILLING);
     }
 
+    /**
+     * Select everything except the row_ids JSON, which can hold hundreds of thousands of ids.
+     * Sorting rows that include it makes MySQL fail with error 1038 (out of sort memory),
+     * so use this on any ORDER BY query. row_ids reads as null on the resulting models;
+     * call refresh() on a model to load it.
+     */
+    public function scopeWithoutRowIds($query)
+    {
+        return $query->select([
+            'id',
+            'master_dataset_process_id',
+            'report_type',
+            'token',
+            'dataset_month',
+            'row_count',
+            'created_at',
+            'updated_at',
+        ]);
+    }
+
     public function process(): \Illuminate\Database\Eloquent\Relations\BelongsTo
     {
         return $this->belongsTo(MasterDatasetProcess::class, 'master_dataset_process_id');

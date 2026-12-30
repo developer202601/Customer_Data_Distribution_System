@@ -38,8 +38,7 @@
                         <div class="d-flex align-items-center gap-3">
                             <div>
                                 <h1 class="process-upload-title mb-1">Upload exclusion sheets</h1>
-                                <p class="text-muted mb-0">Upload up to {{ $maxFiles }} Excel (.xlsx) workbooks that list the identifiers you want to remove from the master list.</p>
-                                <p class="mb-0 mt-2"><a href="/downloads/master-sample.xlsx" class="link-primary" target="_blank" rel="noopener">Download a sample Excel file with required columns</a></p>
+                                <p class="text-muted mb-0">Upload up to {{ $maxFiles }} Excel (.xlsx) workbooks that list the account numbers (<code>ACCOUNT_NUM</code>) you want to remove from the master list.</p>
                             </div>
                         </div>
                         <div class="text-end">
@@ -65,6 +64,16 @@
                             {{ session('status') }}
                         </div>
                         @endif
+                        @if($process->failure_reason)
+                        <div class="alert alert-danger" role="alert">
+                            <p class="mb-2 fw-semibold">Exclusions could not be applied. Your dataset is safe; correct the files and try again.</p>
+                            <ul class="mb-0">
+                                @foreach(explode("\n", $process->failure_reason) as $reason)
+                                <li>{{ $reason }}</li>
+                                @endforeach
+                            </ul>
+                        </div>
+                        @endif
                         @if($errors->any())
                         <div class="alert alert-danger" role="alert">
                             <p class="mb-2 fw-semibold">Please resolve the following issues before continuing:</p>
@@ -82,7 +91,7 @@
                         <label for="exclusion-files" class="process-dropzone-content text-center" tabindex="0" role="button">
                             <p class="process-dropzone-title mb-1">Drag and drop or click to add Excel files</p>
                             <p class="text-muted mb-0" id="exclusion-dropzone-helper">
-                                You can queue up to {{ $maxFiles }} .xlsx files. Each file must include the standard header row.
+                                You can queue up to {{ $maxFiles }} .xlsx files. Each file must include an ACCOUNT_NUM column header in row 1.
                             </p>
                         </label>
                     </div>
@@ -114,11 +123,11 @@
                         <h2 class="process-guidelines-title">Exclusion guidelines</h2>
                         <p class="mb-2">For the remaining non-VIP records, perform the exclusion process as follows:</p>
                         <ol class="mb-2">
-                            <li><strong>Import the three exclusion workbooks:</strong> Add each exclusion file (up to three) to the form. Each file should be an Excel (.xlsx) workbook with the standard header row (for example, <code>CUSTOMER_REF</code> and <code>ACCOUNT_NUM</code>).</li>
-                            <li><strong>Remove matches from the master list:</strong> After uploading, you can either let the system apply exclusions when you press <em>Apply exclusions</em>, or you may perform the matching yourself offline before uploading by using Excel functions such as <code>VLOOKUP</code>, <code>XLOOKUP</code> or conditional filters. Matching is performed when either <code>CUSTOMER_REF</code> or <code>ACCOUNT_NUM</code> appears in any exclusion workbook.</li>
+                            <li><strong>Import the three exclusion workbooks:</strong> Add each exclusion file (up to three) to the form. Each file should be an Excel (.xlsx) workbook with an <code>ACCOUNT_NUM</code> header in row 1 of every worksheet.</li>
+                            <li><strong>Remove matches from the master list:</strong> After uploading, you can either let the system apply exclusions when you press <em>Apply exclusions</em>, or you may perform the matching yourself offline before uploading by using Excel functions such as <code>VLOOKUP</code>, <code>XLOOKUP</code> or conditional filters. Matching uses <code>ACCOUNT_NUM</code> only.</li>
                         </ol>
                         <ul class="mb-0">
-                            <li>Each file must contain exactly one workbook with the standard header row (for example, <strong>CUSTOMER_REF</strong> and <strong>ACCOUNT_NUM</strong>).</li>
+                            <li><strong>ACCOUNT_NUM</strong> is the only required column.</li>
                             <li>You may add the three Excel files sequentially; they will appear in the list before you submit.</li>
                             <li>When you press <strong>Apply exclusions</strong>, the system will merge the rows and remove any matching rows from the master list.</li>
                             <li>Only Microsoft Excel (.xlsx) files are supported for this workflow.</li>
@@ -374,7 +383,7 @@
                         'Uploaded';
                     if (file.validationStatus) {
                         const statusLabel = file.validationStatus === 'ready' ?
-                            (file.validationDeferred ? 'Staged (validation deferred)' : 'Validated') :
+                            'Will be checked when you apply exclusions' :
                             (file.validationStatus === 'failed' ? 'Validation failed' : 'Validating');
                         const heartbeat = file.validationHeartbeat ? ` • ${file.validationHeartbeat}` : '';
                         state.textContent = `${baseLabel} • ${statusLabel}${heartbeat}`;
@@ -650,7 +659,6 @@
             entry.file = null;
             // Defer exclusion workbook validation until the user clicks "Apply exclusions".
             entry.validationStatus = 'ready';
-            entry.validationDeferred = true;
             entry.validationHeartbeat = '';
             renderList();
             toggleSubmitState();
@@ -1025,14 +1033,11 @@
             });
         });
 
-        if (selectedFiles.length === 0) {
-            clearAll();
-        } else {
-            renderList();
-            updateHelperText();
-            toggleSubmitState();
-            updateDropzoneState();
-        }
+        // Do not clear errors here: they were rendered by the server for this visit.
+        renderList();
+        updateHelperText();
+        toggleSubmitState();
+        updateDropzoneState();
     });
 </script>
 @endpush

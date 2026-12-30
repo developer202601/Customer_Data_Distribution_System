@@ -61,43 +61,12 @@ class MasterDatasetUploadController extends Controller
         );
     }
 
-    private function replaceCurrentSessionProcess(Request $request): void
+    /**
+     * Stop tracking the previous dataset in this session. It is never deleted here:
+     * it was already handed over for processing and stays in the report archive.
+     */
+    private function detachCurrentSessionProcess(Request $request): void
     {
-        $existingProcessId = (int) $request->session()->get('master.dataset.process_id', 0);
-        if ($existingProcessId <= 0) {
-            return;
-        }
-
-        $existing = MasterDatasetProcess::find($existingProcessId);
-        if (! $existing) {
-            $request->session()->forget('master.dataset.process_id');
-            $request->session()->forget('master.dataset.staged_exclusions');
-            return;
-        }
-
-        // Keep completed datasets for archive/reports, but clean up unfinished runs.
-        if (! in_array((string) ($existing->status ?? ''), [
-            MasterDatasetProcessStatus::READY,
-            MasterDatasetProcessStatus::FAILED,
-            MasterDatasetProcessStatus::CANCELED,
-        ], true)) {
-            $diskName = $existing->storage_disk ?: config('filesystems.default', 'local');
-            $disk = Storage::disk($diskName);
-
-            if ($existing->master_archive_path) {
-                $disk->delete($existing->master_archive_path);
-            }
-            if ($existing->master_workbook_path) {
-                $disk->delete($existing->master_workbook_path);
-            }
-            if ($existing->token) {
-                $disk->deleteDirectory('exports/' . $existing->token);
-                $disk->deleteDirectory('validation-reports/master/' . $existing->token);
-            }
-
-            $existing->delete();
-        }
-
         $request->session()->forget('master.dataset.process_id');
         $request->session()->forget('master.dataset.staged_exclusions');
     }
@@ -306,7 +275,7 @@ class MasterDatasetUploadController extends Controller
         }
 
         try {
-            $this->replaceCurrentSessionProcess($request);
+            $this->detachCurrentSessionProcess($request);
             $userContext = $resolver->resolve($request);
 
             $uploadedFile = new IlluminateUploadedFile(
@@ -414,7 +383,7 @@ class MasterDatasetUploadController extends Controller
         $token = (string) Str::uuid();
 
         try {
-            $this->replaceCurrentSessionProcess($request);
+            $this->detachCurrentSessionProcess($request);
             $userContext = $resolver->resolve($request);
 
             $process = $workflow->queueMasterArchive($request->file('upload'), $userContext);

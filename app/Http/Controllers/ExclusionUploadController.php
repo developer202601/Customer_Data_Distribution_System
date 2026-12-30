@@ -6,6 +6,7 @@ use App\Jobs\ProcessExclusionUpload;
 use App\Models\MasterDatasetProcess;
 use App\Support\ChunkedUploadManager;
 use App\Support\MasterDatasetExportCoordinator;
+use App\Support\MasterDatasetProcessStatus;
 use App\Support\MasterDatasetWorkflowService;
 use App\Support\SessionUserResolver;
 use Illuminate\Http\JsonResponse;
@@ -30,6 +31,19 @@ class ExclusionUploadController extends Controller
     private const CHUNK_BYTES = 2097152;
     private const PROGRESS_CACHE_PREFIX = 'process:exclusion:upload:';
 
+    /** Statuses reached only after exclusions were submitted or skipped. */
+    private const SUBMITTED_STATUSES = [
+        MasterDatasetProcessStatus::EXCLUSIONS_APPLYING,
+        MasterDatasetProcessStatus::EXCLUSIONS_APPLIED,
+        MasterDatasetProcessStatus::WAITING_CONFIRMATION,
+        MasterDatasetProcessStatus::VIP_CHECKING,
+        MasterDatasetProcessStatus::VIP_READY,
+        MasterDatasetProcessStatus::RETAIL_MICRO_CHECKING,
+        MasterDatasetProcessStatus::RETAIL_MICRO_READY,
+        MasterDatasetProcessStatus::EXPORTS_PENDING,
+        MasterDatasetProcessStatus::READY,
+    ];
+
     public function __construct(
         private MasterDatasetWorkflowService $workflowService,
         private MasterDatasetExportCoordinator $exportCoordinator
@@ -49,6 +63,10 @@ class ExclusionUploadController extends Controller
             }
 
             return $process;
+        }
+
+        if (in_array($process->status, self::SUBMITTED_STATUSES, true)) {
+            return redirect()->route('process.confirm.create');
         }
 
         return view('process.exclusions', [
@@ -167,6 +185,13 @@ class ExclusionUploadController extends Controller
             return $process;
         }
 
+        if ($process->status !== MasterDatasetProcessStatus::AWAITING_EXCLUSIONS) {
+            return response()->json([
+                'status' => 'not-accepting',
+                'message' => $this->blockedMessage($process),
+            ], 409);
+        }
+
         $existing = session('master.dataset.staged_exclusions', []);
         if (count($existing) >= self::MAX_FILES) {
             throw ValidationException::withMessages([
@@ -229,7 +254,7 @@ class ExclusionUploadController extends Controller
         Cache::put($cacheKey, [
             'status' => 'ready',
             'progress' => 100,
-            'message' => 'Staged (validation deferred until Apply exclusions).',
+            'message' => 'Uploaded. Will be checked when you apply exclusions.',
             'processed_rows' => 0,
             'total_rows' => 0,
             'stage' => 'staged',
@@ -278,6 +303,17 @@ class ExclusionUploadController extends Controller
 
     public function skip(Request $request, SessionUserResolver $resolver): JsonResponse|RedirectResponse
     {
+        $process = $this->resolveProcessOrRedirect('Please upload the master dataset before managing exclusions.');
+
+        if ($process instanceof RedirectResponse) {
+            return $process;
+        }
+
+        // Claim first: the staged files may belong to a job that is already running.
+        if (! $this->claimSubmission($process)) {
+            return $this->blockedResponse($request, $process);
+        }
+
         $stagedUploads = session('master.dataset.staged_exclusions', []);
 
         foreach ($stagedUploads as $entry) {
@@ -292,16 +328,16 @@ class ExclusionUploadController extends Controller
 
         $request->session()->forget('master.dataset.staged_exclusions');
 
-        $process = $this->resolveProcessOrRedirect('Please upload the master dataset before managing exclusions.');
-
-        if ($process instanceof RedirectResponse) {
-            return $process;
-        }
-
         $userContext = $resolver->resolve($request);
 
-        ProcessExclusionUpload::dispatch($process->id, [], $userContext)
-            ->onQueue('exports');
+        try {
+            ProcessExclusionUpload::dispatch($process->id, [], $userContext)
+                ->onQueue('exports');
+        } catch (Throwable $exception) {
+            $this->releaseSubmission($process);
+
+            throw $exception;
+        }
 
         $message = 'Exclusions skipped. Continue with configuration confirmation.';
 
@@ -385,6 +421,10 @@ class ExclusionUploadController extends Controller
 
         if ($process instanceof RedirectResponse) {
             return $process;
+        }
+
+        if ($process->status !== MasterDatasetProcessStatus::AWAITING_EXCLUSIONS) {
+            return $this->blockedResponse($request, $process);
         }
 
         /** @var UploadedFile[] $files */
@@ -479,10 +519,23 @@ class ExclusionUploadController extends Controller
             }
         }
 
+        if (! $this->claimSubmission($process)) {
+            // Staged files may be in use by the submission that won; only drop our own copies.
+            if (count($stagedIds) === 0) {
+                foreach ($storedFiles as $file) {
+                    Storage::disk('local')->delete($file['path']);
+                }
+            }
+
+            return $this->blockedResponse($request, $process);
+        }
+
         try {
             ProcessExclusionUpload::dispatch($process->id, $storedFiles, $userContext)
                 ->onQueue('exports');
         } catch (ValidationException $exception) {
+            $this->releaseSubmission($process);
+
             foreach ($storedFiles as $file) {
                 Storage::disk('local')->delete($file['path']);
             }
@@ -495,6 +548,8 @@ class ExclusionUploadController extends Controller
                 ->withErrors($exception->errors())
                 ->withInput();
         } catch (Throwable $exception) {
+            $this->releaseSubmission($process);
+
             foreach ($storedFiles as $file) {
                 Storage::disk('local')->delete($file['path']);
             }
@@ -540,6 +595,63 @@ class ExclusionUploadController extends Controller
         return redirect()
             ->route('process.confirm.create')
             ->with('status', $message);
+    }
+
+    /**
+     * Atomically move the dataset out of "awaiting exclusions" so only one
+     * submission can ever queue a job for it.
+     */
+    private function claimSubmission(MasterDatasetProcess $process): bool
+    {
+        $claimed = MasterDatasetProcess::query()
+            ->whereKey($process->id)
+            ->where('status', MasterDatasetProcessStatus::AWAITING_EXCLUSIONS)
+            ->update([
+                'status' => MasterDatasetProcessStatus::EXCLUSIONS_APPLYING,
+                'failure_reason' => null,
+            ]);
+
+        $process->refresh();
+
+        return $claimed === 1;
+    }
+
+    private function releaseSubmission(MasterDatasetProcess $process): void
+    {
+        MasterDatasetProcess::query()
+            ->whereKey($process->id)
+            ->where('status', MasterDatasetProcessStatus::EXCLUSIONS_APPLYING)
+            ->update(['status' => MasterDatasetProcessStatus::AWAITING_EXCLUSIONS]);
+    }
+
+    private function blockedMessage(MasterDatasetProcess $process): string
+    {
+        return in_array($process->status, self::SUBMITTED_STATUSES, true)
+            ? 'Exclusions were already submitted for this dataset.'
+            : 'This dataset is not ready for exclusions yet.';
+    }
+
+    private function blockedResponse(Request $request, MasterDatasetProcess $process): JsonResponse|RedirectResponse
+    {
+        $message = $this->blockedMessage($process);
+
+        if (! in_array($process->status, self::SUBMITTED_STATUSES, true)) {
+            if ($request->expectsJson()) {
+                throw ValidationException::withMessages(['exclusions' => $message]);
+            }
+
+            return redirect()->route('process.exclusions.create')->withErrors(['exclusions' => $message]);
+        }
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'status' => 'info',
+                'message' => $message,
+                'redirect_url' => route('process.confirm.create'),
+            ]);
+        }
+
+        return redirect()->route('process.confirm.create')->with('status', $message);
     }
 
     private function resolveProcessOrRedirect(string $message): MasterDatasetProcess|RedirectResponse

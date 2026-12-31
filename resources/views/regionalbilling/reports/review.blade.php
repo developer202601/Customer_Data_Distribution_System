@@ -23,8 +23,8 @@
                     <div class="d-flex flex-wrap align-items-center gap-2" data-loader-off="1">
                         <a href="{{ route('rb.region.dashboard') }}" class="btn btn-outline-secondary rounded-pill px-4">Back to Dashboard</a>
                         @if(!empty($selectedReport) && $selectedReport->id)
-                        <a href="{{ route('rb.reports.download', $selectedReport->id) }}" class="btn btn-outline-success rounded-pill px-4">Download Excel</a>
-                        <a href="{{ route('rb.reports.download_responses', $selectedReport->id) }}" class="btn btn-outline-success rounded-pill px-4">Download with responses</a>
+                        <a data-report-url="{{ route('rb.reports.download', '__REPORT__') }}" href="{{ route('rb.reports.download', $selectedReport->id) }}" class="btn btn-outline-success rounded-pill px-4">Download Excel</a>
+                        <a data-report-url="{{ route('rb.reports.download_responses', '__REPORT__') }}" href="{{ route('rb.reports.download_responses', $selectedReport->id) }}" class="btn btn-outline-success rounded-pill px-4">Download with responses</a>
                         @endif
                     </div>
                 </div>
@@ -189,9 +189,10 @@
                                         <h5 class="modal-title fw-semibold" id="excludeFileModalLabel">Upload Exclude File</h5>
                                         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                                     </div>
-                                    <form id="excludeFileForm" method="post" action="{{ route('rb.reports.exclude_file', $selectedReport->id) }}" enctype="multipart/form-data" data-loader-off="1">
+                                    <form id="excludeFileForm" data-report-url="{{ route('rb.reports.exclude_file', '__REPORT__') }}" method="post" action="{{ route('rb.reports.exclude_file', $selectedReport->id) }}" enctype="multipart/form-data" data-loader-off="1">
                                         @csrf
                                         <div class="modal-body">
+                                            <p class="small mb-2">Report: <strong data-report-name></strong></p>
                                             <p class="text-muted small mb-3">
                                                 Upload an <strong>.xlsx</strong> workbook with an <code>ACCOUNT_NUM</code> column.
                                                 Any matching rows will be hidden from the review set.
@@ -230,9 +231,10 @@
                                         <h5 class="modal-title fw-semibold" id="includeFileModalLabel">Upload Inclusion File</h5>
                                         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                                     </div>
-                                    <form id="includeFileForm" method="post" action="{{ route('rb.reports.include_file', $selectedReport->id) }}" enctype="multipart/form-data" data-loader-off="1">
+                                    <form id="includeFileForm" data-report-url="{{ route('rb.reports.include_file', '__REPORT__') }}" method="post" action="{{ route('rb.reports.include_file', $selectedReport->id) }}" enctype="multipart/form-data" data-loader-off="1">
                                         @csrf
                                         <div class="modal-body">
+                                            <p class="small mb-2">Report: <strong data-report-name></strong></p>
                                             <p class="text-muted small mb-3">
                                                 Upload an <strong>.xlsx</strong> workbook with a <code>CUSTOMER_REF</code>, <code>ACCOUNT_NUM</code>, or <code>PRODUCT_LABEL</code> column.
                                                 Only matching rows will remain visible — everything else will be hidden.
@@ -423,6 +425,12 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!res.ok) return;
         const data = await res.json();
         tableContainer.innerHTML = data.table_html || '';
+        const shownReportId = tableContainer.querySelector('[data-report-id]')?.dataset.reportId;
+        if (shownReportId) {
+            document.querySelectorAll('a[data-report-url]').forEach(function (link) {
+                link.href = link.dataset.reportUrl.replace('__REPORT__', shownReportId);
+            });
+        }
         if (countTotal && data.counts) countTotal.textContent = Number(data.counts.total || 0).toLocaleString();
         if (countVisible && data.counts) countVisible.textContent = Number(data.counts.visible || 0).toLocaleString();
         if (countHidden && data.counts) countHidden.textContent = Number(data.counts.hidden || 0).toLocaleString();
@@ -528,8 +536,16 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!form || !modalEl) return;
 
         // Reset state whenever the modal opens
-        modalEl.addEventListener('show.bs.modal', function () {
+        modalEl.addEventListener('show.bs.modal', function (ev) {
             form.reset();
+            // The table is swapped when another report is chosen, so target the report of the clicked button.
+            const reportId = ev.relatedTarget?.dataset.reportId;
+            if (reportId) {
+                form.action = form.dataset.reportUrl.replace('__REPORT__', reportId);
+                const option = Array.from(document.querySelectorAll('select[name="report"] option')).find(function (o) { return o.value === reportId; });
+                const nameEl = form.querySelector('[data-report-name]');
+                if (nameEl) nameEl.textContent = option ? option.textContent.trim() : 'Report #' + reportId;
+            }
             if (errorEl)   { errorEl.textContent = '';   errorEl.classList.add('d-none'); }
             if (successEl) { successEl.textContent = ''; successEl.classList.add('d-none'); }
             if (submitBtn) submitBtn.disabled = false;

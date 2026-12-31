@@ -205,6 +205,8 @@ class ReportResponsesDownloadTest extends TestCase
             $table->timestamps();
         });
 
+        (require database_path('migrations/2026_12_31_000001_create_call_center_report_draft_hidden_rows_table.php'))->up();
+
         Schema::create('call_center_report_hidden_rows', function (Blueprint $table) {
             $table->id();
             $table->unsignedBigInteger('call_center_report_id');

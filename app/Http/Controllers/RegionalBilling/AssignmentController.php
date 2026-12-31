@@ -1050,7 +1050,7 @@ class AssignmentController extends Controller
         $rtomRowIds = empty($candidateIds)
             ? []
             : MasterDatasetRow::query()
-                ->whereIn('id', $candidateIds)
+                ->whereIntegerInRaw('id', $candidateIds)
                 ->whereRaw('LOWER(TRIM(rtom)) = ?', [strtolower($rtom)])
                 ->whereRaw('LOWER(TRIM(region)) = ?', [strtolower($region)])
                 ->pluck('id')
@@ -1065,7 +1065,7 @@ class AssignmentController extends Controller
 
         $alreadyAssignedRowIds = CallCenterAssignment::regionalBilling()
             ->where('call_center_report_id', $report->id)
-            ->whereIn('master_dataset_row_id', $rtomRowIds)
+            ->whereIntegerInRaw('master_dataset_row_id', $rtomRowIds)
             ->whereNotNull('assigned_user_id')
             ->pluck('master_dataset_row_id')
             ->map(fn ($id) => (int) $id)
@@ -1131,8 +1131,9 @@ class AssignmentController extends Controller
                 }
             }
 
-            if (! empty($inserts)) {
-                DB::table('call_center_row_assignments')->insert($inserts);
+            // Chunked: one insert would exceed MySQL's 65,535 parameter limit at about 7,000 rows.
+            foreach (array_chunk($inserts, 1000) as $chunk) {
+                DB::table('call_center_row_assignments')->insert($chunk);
             }
         });
 

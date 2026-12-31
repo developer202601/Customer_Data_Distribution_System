@@ -4,6 +4,7 @@ namespace App\Http\Controllers\RegionalBilling;
 
 use App\Http\Controllers\Controller;
 use App\Models\CallCenterAssignment;
+use App\Models\CallCenterReportDraftHiddenRow;
 use App\Models\CallCenterReportHiddenRow;
 use App\Models\CallCenterReportRegionReview;
 use App\Models\CallCenterReport;
@@ -21,9 +22,13 @@ use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Throwable;
 
 class ReportController extends Controller
 {
+    private const WRITE_CHUNK = 1000;
+    private const MAX_REPORTED_ROWS = 20;
+
     protected function normalizeAssignment(?string $assignment): string
     {
         return strtolower(trim((string) $assignment));
@@ -105,7 +110,7 @@ class ReportController extends Controller
 
         $normalizedRegion = strtolower(trim($reviewRecord->region_name));
 
-        $allRtoms = MasterDatasetRow::whereIn('id', $reportRowIds)
+        $allRtoms = MasterDatasetRow::whereIntegerInRaw('id', $reportRowIds)
             ->whereRaw('LOWER(TRIM(region)) = ?', [$normalizedRegion])
             ->whereNotNull('rtom')
             ->where('rtom', '<>', '')
@@ -230,7 +235,7 @@ class ReportController extends Controller
                     return false;
                 }
                 // Check if any row has this RTOM and region
-                $hasRows = MasterDatasetRow::whereIn('id', $rowIds)
+                $hasRows = MasterDatasetRow::whereIntegerInRaw('id', $rowIds)
                     ->whereRaw('LOWER(TRIM(rtom)) = ?', [strtolower($rtomValue)])
                     ->whereRaw('LOWER(TRIM(region)) = ?', [strtolower($region)])
                     ->exists();
@@ -358,7 +363,7 @@ class ReportController extends Controller
         $rtomScopedRowIds = empty($visibleRowIds)
             ? []
             : MasterDatasetRow::query()
-                ->whereIn('id', $visibleRowIds)
+                ->whereIntegerInRaw('id', $visibleRowIds)
                 ->whereRaw('LOWER(TRIM(rtom)) = ?', [strtolower($rtom)])
                 ->whereRaw('LOWER(TRIM(region)) = ?', [strtolower($region)])
                 ->pluck('id')
@@ -366,7 +371,7 @@ class ReportController extends Controller
                 ->values()
                 ->all();
 
-        $rowsQuery = MasterDatasetRow::query()->whereIn('id', $rtomScopedRowIds);
+        $rowsQuery = MasterDatasetRow::query()->whereIntegerInRaw('id', $rtomScopedRowIds);
         if ($search !== '') {
             $rowsQuery->where(function ($q) use ($search) {
                 $q->where('account_num', 'like', '%' . $search . '%')
@@ -384,7 +389,7 @@ class ReportController extends Controller
                 ->leftJoin('users as u', 'u.id', '=', 'a.assigned_user_id')
                 ->where('a.call_center_report_id', $report->id)
                 ->where('a.report_type', CallCenterReport::REPORT_TYPE_REGIONAL_BILLING)
-                ->whereIn('a.master_dataset_row_id', $rtomScopedRowIds)
+                ->whereIntegerInRaw('a.master_dataset_row_id', $rtomScopedRowIds)
                 ->where('a.status', '<>', 'completed')
                 ->orderBy('a.id', 'asc')
                 ->select([
@@ -414,7 +419,7 @@ class ReportController extends Controller
         $hidden = empty($reportRowIds)
             ? 0
             : MasterDatasetRow::query()
-                ->whereIn('id', $hiddenRowIds)
+                ->whereIntegerInRaw('id', $hiddenRowIds)
                 ->whereRaw('LOWER(TRIM(rtom)) = ?', [strtolower($rtom)])
                 ->count();
 
@@ -452,7 +457,7 @@ class ReportController extends Controller
             $pendingCounts[$caller->id] = DB::table('call_center_row_assignments')
                 ->where('call_center_report_id', $report->id)
                 ->where('report_type', CallCenterReport::REPORT_TYPE_REGIONAL_BILLING)
-                ->whereIn('master_dataset_row_id', $rtomScopedRowIds)
+                ->whereIntegerInRaw('master_dataset_row_id', $rtomScopedRowIds)
                 ->where('assigned_user_id', $caller->id)
                 ->where('status', '<>', 'completed')
                 ->where(function ($q) {
@@ -468,7 +473,7 @@ class ReportController extends Controller
             ->select('assigned_user_id', DB::raw('COUNT(*) as count'))
             ->where('call_center_report_id', $report->id)
             ->where('report_type', CallCenterReport::REPORT_TYPE_REGIONAL_BILLING)
-            ->whereIn('master_dataset_row_id', $rtomScopedRowIds)
+            ->whereIntegerInRaw('master_dataset_row_id', $rtomScopedRowIds)
             ->whereNotNull('assigned_user_id')
             ->where('accepted', true)
             ->groupBy('assigned_user_id')
@@ -480,7 +485,7 @@ class ReportController extends Controller
             ->select('assigned_user_id', DB::raw('COUNT(*) as count'))
             ->where('call_center_report_id', $report->id)
             ->where('report_type', CallCenterReport::REPORT_TYPE_REGIONAL_BILLING)
-            ->whereIn('master_dataset_row_id', $rtomScopedRowIds)
+            ->whereIntegerInRaw('master_dataset_row_id', $rtomScopedRowIds)
             ->whereNotNull('assigned_user_id')
             ->where('rejected', true)
             ->where('status', 'pending')
@@ -494,7 +499,7 @@ class ReportController extends Controller
             : CallCenterAssignment::regionalBilling()
                 ->with(['row', 'rejectedBy', 'agent'])
                 ->where('call_center_report_id', $report->id)
-                ->whereIn('master_dataset_row_id', $rtomScopedRowIds)
+                ->whereIntegerInRaw('master_dataset_row_id', $rtomScopedRowIds)
                 ->rejected()
                 ->where('status', 'pending')
                 ->orderByDesc('rejected_at')
@@ -588,7 +593,7 @@ class ReportController extends Controller
                         return false;
                     }
 
-                    return MasterDatasetRow::whereIn('id', $ids)
+                    return MasterDatasetRow::whereIntegerInRaw('id', $ids)
                         ->whereRaw('LOWER(TRIM(region)) = ?', [$normalizedRegion])
                         ->exists();
                 })
@@ -626,7 +631,7 @@ class ReportController extends Controller
                 $hiddenRowIds = array_values(array_unique(array_merge($committedHiddenRowIds, $draftHiddenRowIds)));
 
                 $regionRowIds = MasterDatasetRow::query()
-                    ->whereIn('id', $rowIds)
+                    ->whereIntegerInRaw('id', $rowIds)
                     ->whereRaw('LOWER(TRIM(region)) = ?', [$normalizedRegion])
                     ->pluck('id')
                     ->map(fn ($id) => (int) $id)
@@ -639,16 +644,16 @@ class ReportController extends Controller
 
                 if (! empty($regionRowIds)) {
                     $query = MasterDatasetRow::query()
-                        ->whereIn('id', $regionRowIds);
+                        ->whereIntegerInRaw('id', $regionRowIds);
 
                     if ($showHiddenOnly) {
                         if (! empty($hiddenRowIds)) {
-                            $query->whereIn('id', $hiddenRowIds);
+                            $query->whereIntegerInRaw('id', $hiddenRowIds);
                         } else {
                             $query->whereRaw('1 = 0');
                         }
                     } elseif (! $showHidden) {
-                        $query->whereNotIn('id', $hiddenRowIds);
+                        $query->whereIntegerNotInRaw('id', $hiddenRowIds);
                     }
 
                     if ($search !== '') {
@@ -672,7 +677,7 @@ class ReportController extends Controller
         $rtomsWithDetails = [];
         if ($selectedReport && isset($regionRowIds) && !empty($regionRowIds)) {
             // Get all unique RTOMs in the region for this report
-            $allRtoms = MasterDatasetRow::whereIn('id', $regionRowIds)
+            $allRtoms = MasterDatasetRow::whereIntegerInRaw('id', $regionRowIds)
                 ->whereNotNull('rtom')
                 ->where('rtom', '<>', '')
                 ->distinct()
@@ -681,7 +686,7 @@ class ReportController extends Controller
 
             $visibleRowIds = array_values(array_diff($regionRowIds, $hiddenRowIds));
 
-            $visibleCounts = empty($visibleRowIds) ? [] : MasterDatasetRow::whereIn('id', $visibleRowIds)
+            $visibleCounts = empty($visibleRowIds) ? [] : MasterDatasetRow::whereIntegerInRaw('id', $visibleRowIds)
                 ->whereNotNull('rtom')
                 ->where('rtom', '<>', '')
                 ->select('rtom', DB::raw('count(*) as count'))
@@ -812,7 +817,7 @@ class ReportController extends Controller
             return $respondError('No valid rows were selected.');
         }
 
-        $regionScopedIds = MasterDatasetRow::whereIn('id', $validIds)
+        $regionScopedIds = MasterDatasetRow::whereIntegerInRaw('id', $validIds)
             ->whereRaw('LOWER(TRIM(region)) = ?', [$normalizedRegion])
             ->pluck('id')
             ->map(fn ($id) => (int) $id)
@@ -839,7 +844,7 @@ class ReportController extends Controller
 
         if (!empty($passedRtoms)) {
             // Check if any of the regionScopedIds belong to a passed RTOM
-            $hasPassedRtomRows = MasterDatasetRow::whereIn('id', $regionScopedIds)
+            $hasPassedRtomRows = MasterDatasetRow::whereIntegerInRaw('id', $regionScopedIds)
                 ->whereIn(DB::raw('LOWER(TRIM(rtom))'), $passedRtoms)
                 ->exists();
             if ($hasPassedRtomRows) {
@@ -847,11 +852,8 @@ class ReportController extends Controller
             }
         }
 
-        $draftHiddenIds = $this->getDraftHiddenRowIds($report->id, $normalizedRegion);
-
         if ($action === 'unhide') {
-            $draftHiddenIds = array_values(array_diff($draftHiddenIds, $regionScopedIds));
-            $this->putDraftHiddenRowIds($report->id, $normalizedRegion, $draftHiddenIds);
+            $this->changeDraftHiddenRows($report->id, $normalizedRegion, [], $regionScopedIds);
 
             if ($request->ajax() || $request->wantsJson()) {
                 return response()->json([
@@ -862,13 +864,7 @@ class ReportController extends Controller
             return back()->with('status', count($regionScopedIds) . ' row(s) set as visible in draft review. Use Pass to make it permanent.');
         }
 
-        $draftHiddenIds = collect($draftHiddenIds)
-            ->merge($regionScopedIds)
-            ->map(fn ($id) => (int) $id)
-            ->unique()
-            ->values()
-            ->all();
-        $this->putDraftHiddenRowIds($report->id, $normalizedRegion, $draftHiddenIds);
+        $this->changeDraftHiddenRows($report->id, $normalizedRegion, $regionScopedIds, []);
 
         if ($request->ajax() || $request->wantsJson()) {
             return response()->json([
@@ -932,15 +928,26 @@ class ReportController extends Controller
             return $this->respondError($request, 'This report has no rows available for exclusion.');
         }
 
-        $matchingRowIds = MasterDatasetRow::query()
-            ->whereIn('id', $reportRowIds)
-            ->whereRaw('LOWER(TRIM(region)) = ?', [$normalizedRegion])
-            ->whereIn('account_num', $accountNumbers)
-            ->pluck('id')
-            ->map(fn ($id) => (int) $id)
-            ->unique()
-            ->values()
-            ->all();
+        // Look up by account in chunks and compare ids here, so neither list hits MySQL's parameter limit.
+        $reportRowIdSet = array_flip($reportRowIds);
+        $matchingRowIds = [];
+        $matchedAccounts = [];
+        foreach (array_chunk($accountNumbers, self::WRITE_CHUNK) as $accountChunk) {
+            $rows = MasterDatasetRow::query()
+                ->where('process_id', $report->master_dataset_process_id)
+                ->whereRaw('LOWER(TRIM(region)) = ?', [$normalizedRegion])
+                ->whereIn('account_num', $accountChunk)
+                ->toBase()
+                ->get(['id', 'account_num']);
+
+            foreach ($rows as $row) {
+                if (isset($reportRowIdSet[(int) $row->id])) {
+                    $matchingRowIds[] = (int) $row->id;
+                    $matchedAccounts[$this->normalizeLookupValue($row->account_num)] = true;
+                }
+            }
+        }
+        $unmatchedCount = max(0, count($accountNumbers) - count($matchedAccounts));
 
         if (empty($matchingRowIds)) {
             return $this->respondError($request, 'No rows in this report matched the uploaded exclusion file.');
@@ -955,7 +962,7 @@ class ReportController extends Controller
 
         if (!empty($passedRtoms)) {
             // Filter out any matching row IDs that belong to a passed RTOM
-            $passedRtomRowIds = MasterDatasetRow::whereIn('id', $matchingRowIds)
+            $passedRtomRowIds = MasterDatasetRow::whereIntegerInRaw('id', $matchingRowIds)
                 ->whereIn(DB::raw('LOWER(TRIM(rtom))'), $passedRtoms)
                 ->pluck('id')
                 ->map(fn ($id) => (int) $id)
@@ -968,23 +975,24 @@ class ReportController extends Controller
             return $this->respondError($request, 'No eligible (unpassed) rows in this report matched the uploaded exclusion file.');
         }
 
-        $draftHiddenIds = array_values(array_unique(array_merge(
-            $this->getDraftHiddenRowIds($report->id, $normalizedRegion),
-            $matchingRowIds
-        )));
-        $this->putDraftHiddenRowIds($report->id, $normalizedRegion, $draftHiddenIds);
+        $this->changeDraftHiddenRows($report->id, $normalizedRegion, $matchingRowIds, []);
 
-        $message = count($matchingRowIds) . ' row(s) excluded from draft review.';
+        $message = count($matchingRowIds) . ' row(s) excluded in draft review.';
+        if ($unmatchedCount > 0) {
+            $message .= ' ' . $unmatchedCount . ' account(s) in the file were not found in this report for your region.';
+        }
+        $message .= ' Use Pass to make it permanent.';
 
         if ($request->ajax() || $request->wantsJson()) {
             return response()->json([
                 'message' => $message,
                 'matched_rows' => count($matchingRowIds),
+                'unmatched_accounts' => $unmatchedCount,
             ]);
         }
 
         return redirect()->route('rb.reports', ['report' => $report->id])
-            ->with('status', $message . ' Use Pass to make it permanent.');
+            ->with('status', $message);
     }
 
     public function submitIncludeFile(Request $request, int $reportId): RedirectResponse|JsonResponse
@@ -1041,15 +1049,17 @@ class ReportController extends Controller
         }
 
         $reportRows = MasterDatasetRow::query()
-            ->whereIn('id', $reportRowIds)
+            ->whereIntegerInRaw('id', $reportRowIds)
             ->whereRaw('LOWER(TRIM(region)) = ?', [$normalizedRegion])
             ->get(['id', 'customer_ref', 'account_num', 'product_label', 'mobile_contact_tel', 'new_arrears_value', 'region', 'rtom']);
 
+        // Identifiers are never empty strings, so empty columns cannot match.
+        $identifierSet = array_flip($identifiers);
         $matchingRows = $reportRows
-            ->filter(function (MasterDatasetRow $row) use ($identifiers) {
-                return in_array($this->normalizeLookupValue($row->customer_ref), $identifiers, true)
-                    || in_array($this->normalizeLookupValue($row->account_num), $identifiers, true)
-                    || in_array($this->normalizeLookupValue($row->product_label), $identifiers, true);
+            ->filter(function (MasterDatasetRow $row) use ($identifierSet) {
+                return isset($identifierSet[$this->normalizeLookupValue($row->customer_ref)])
+                    || isset($identifierSet[$this->normalizeLookupValue($row->account_num)])
+                    || isset($identifierSet[$this->normalizeLookupValue($row->product_label)]);
             })
             ->values();
 
@@ -1064,51 +1074,28 @@ class ReportController extends Controller
             return $this->respondError($request, 'No rows in this report matched the uploaded inclusion file.');
         }
 
-        // Get passed RTOMs for this report and region
-        $passedRtoms = \App\Models\CallCenterReportRtomPass::where('call_center_report_id', $report->id)
-            ->whereRaw('LOWER(TRIM(region_name)) = ?', [$normalizedRegion])
-            ->pluck('rtom')
-            ->map(fn($r) => strtolower(trim($r)))
-            ->all();
-
         $regionRowIds = $reportRows->pluck('id')->map(fn ($id) => (int) $id)->all();
 
-        if (!empty($passedRtoms)) {
-            // Find row IDs belonging to passed RTOMs
-            $passedRtomRowIds = MasterDatasetRow::whereIn('id', $regionRowIds)
-                ->whereIn(DB::raw('LOWER(TRIM(rtom))'), $passedRtoms)
-                ->pluck('id')
-                ->map(fn ($id) => (int) $id)
-                ->all();
+        // Hide everything not in the file and unhide what is; rows of passed RTOMs are left alone.
+        $this->changeDraftHiddenRows(
+            $report->id,
+            $normalizedRegion,
+            array_values(array_diff($regionRowIds, $matchingRowIds)),
+            $matchingRowIds
+        );
 
-            $eligibleRowIds = array_values(array_diff($regionRowIds, $passedRtomRowIds));
-            
-            // Get current draft exclusions belonging to passed RTOMs
-            $passedRtomDraftHiddenIds = array_values(array_intersect($this->getDraftHiddenRowIds($report->id, $normalizedRegion), $passedRtomRowIds));
-            
-            // Compute new draft exclusions only for eligible/unpassed RTOMs
-            $unpassedRtomNewHiddenIds = array_values(array_diff($eligibleRowIds, $matchingRowIds));
-            
-            $draftHiddenIds = array_values(array_unique(array_merge($passedRtomDraftHiddenIds, $unpassedRtomNewHiddenIds)));
-        } else {
-            // Hide all rows that are NOT in the inclusion file; unhide those that ARE in it
-            $draftHiddenIds = array_values(array_diff($regionRowIds, $matchingRowIds));
-        }
-
-        $this->putDraftHiddenRowIds($report->id, $normalizedRegion, $draftHiddenIds);
-
-        $previewRows = $matchingRows->map(function (MasterDatasetRow $row) use ($identifiers) {
+        $previewRows = $matchingRows->map(function (MasterDatasetRow $row) use ($identifierSet) {
             $matchedBy = null;
             
             $customerRefNorm = $this->normalizeLookupValue($row->customer_ref);
             $accountNumNorm = $this->normalizeLookupValue($row->account_num);
             $productLabelNorm = $this->normalizeLookupValue($row->product_label);
             
-            if ($customerRefNorm !== '' && in_array($customerRefNorm, $identifiers, true)) {
+            if (isset($identifierSet[$customerRefNorm])) {
                 $matchedBy = 'Customer Ref';
-            } elseif ($accountNumNorm !== '' && in_array($accountNumNorm, $identifiers, true)) {
+            } elseif (isset($identifierSet[$accountNumNorm])) {
                 $matchedBy = 'Account Num';
-            } elseif ($productLabelNorm !== '' && in_array($productLabelNorm, $identifiers, true)) {
+            } elseif (isset($identifierSet[$productLabelNorm])) {
                 $matchedBy = 'Product Label';
             }
 
@@ -1125,7 +1112,7 @@ class ReportController extends Controller
             ];
         })->all();
 
-        $message = count($matchingRowIds) . ' row(s) retained by inclusion file.';
+        $message = count($matchingRowIds) . ' row(s) retained by inclusion file. Use Pass to make it permanent.';
 
         if ($request->ajax() || $request->wantsJson()) {
             return response()->json([
@@ -1136,7 +1123,7 @@ class ReportController extends Controller
         }
 
         return redirect()->route('rb.reports', ['report' => $report->id])
-            ->with('status', $message . ' Use Pass to make it permanent.')
+            ->with('status', $message)
             ->with('rb.reports.include_preview', $previewRows)
             ->with('rb.reports.include_preview_count', count($previewRows));
     }
@@ -1190,7 +1177,7 @@ class ReportController extends Controller
         // Find row IDs belonging to this region AND this specific RTOM
         $rtomRowIds = empty($reportRowIds)
             ? []
-            : MasterDatasetRow::whereIn('id', $reportRowIds)
+            : MasterDatasetRow::whereIntegerInRaw('id', $reportRowIds)
                 ->whereRaw('LOWER(TRIM(region)) = ?', [$normalizedRegion])
                 ->whereRaw('LOWER(TRIM(rtom)) = ?', [strtolower($rtomInput)])
                 ->pluck('id')
@@ -1198,47 +1185,60 @@ class ReportController extends Controller
                 ->values()
                 ->all();
 
-        $draftHiddenIds = $this->getDraftHiddenRowIds($report->id, $normalizedRegion);
-        
-        // Only finalize hidden rows that belong to this RTOM
-        $hiddenIdsToCommit = array_values(array_intersect($draftHiddenIds, $rtomRowIds));
+        if (empty($rtomRowIds)) {
+            return redirect()->route('rb.reports', ['report' => $report->id])
+                ->withErrors(['review' => "RTOM {$rtomInput} has no records in this report for your region."]);
+        }
 
-        DB::transaction(function () use ($report, $region, $normalizedRegion, $sessionUserId, $rtomRowIds, $hiddenIdsToCommit, $rtomInput) {
+        $passed = DB::transaction(function () use ($report, $region, $normalizedRegion, $sessionUserId, $rtomRowIds, $rtomInput) {
+            $this->lockReport($report->id);
+
+            // Another click or admin may have passed it while this request was running.
+            if (in_array(strtolower($rtomInput), $this->passedRtoms($report->id, $normalizedRegion), true)) {
+                return false;
+            }
+
+            // Only finalize hidden rows that belong to this RTOM
+            $hiddenIdsToCommit = array_values(array_intersect(
+                $this->getDraftHiddenRowIds($report->id, $normalizedRegion),
+                $rtomRowIds
+            ));
+
             // Delete existing committed exclusions for this RTOM
             if (! empty($rtomRowIds)) {
                 CallCenterReportHiddenRow::where('call_center_report_id', $report->id)
                     ->where('report_type', CallCenterReport::REPORT_TYPE_REGIONAL_BILLING)
-                    ->whereIn('master_dataset_row_id', $rtomRowIds)
+                    ->whereIntegerInRaw('master_dataset_row_id', $rtomRowIds)
                     ->delete();
             }
 
             $now = now();
-            // Commit new exclusions for this RTOM
-            foreach ($hiddenIdsToCommit as $rowId) {
-                CallCenterReportHiddenRow::create([
+            // Commit new exclusions for this RTOM, with an audit entry for each
+            foreach (array_chunk($hiddenIdsToCommit, self::WRITE_CHUNK) as $chunk) {
+                $userId = $sessionUserId > 0 ? $sessionUserId : null;
+                $common = [
                     'call_center_report_id' => $report->id,
                     'report_type' => CallCenterReport::REPORT_TYPE_REGIONAL_BILLING,
-                    'master_dataset_row_id' => (int) $rowId,
-                    'hidden_by_user_id' => $sessionUserId > 0 ? $sessionUserId : null,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
+
+                CallCenterReportHiddenRow::insert(array_map(fn (int $rowId) => $common + [
+                    'master_dataset_row_id' => $rowId,
+                    'hidden_by_user_id' => $userId,
                     'hidden_at' => $now,
-                ]);
+                ], $chunk));
+
+                DB::table('call_center_report_row_actions')->insert(array_map(fn (int $rowId) => $common + [
+                    'master_dataset_row_id' => $rowId,
+                    'action' => 'hide',
+                    'acted_by_user_id' => $userId,
+                    'acted_at' => $now,
+                ], $chunk));
             }
 
-            if (! empty($hiddenIdsToCommit)) {
-                $auditRows = array_map(function (int $rowId) use ($report, $sessionUserId, $now) {
-                    return [
-                        'call_center_report_id' => $report->id,
-                        'report_type' => CallCenterReport::REPORT_TYPE_REGIONAL_BILLING,
-                        'master_dataset_row_id' => $rowId,
-                        'action' => 'hide',
-                        'acted_by_user_id' => $sessionUserId > 0 ? $sessionUserId : null,
-                        'acted_at' => $now,
-                        'created_at' => $now,
-                        'updated_at' => $now,
-                    ];
-                }, $hiddenIdsToCommit);
-                DB::table('call_center_report_row_actions')->insert($auditRows);
-            }
+            // The committed rows are no longer drafts
+            $this->deleteDraftHiddenRows($report->id, $rtomRowIds);
 
             // Create the RTOM pass record
             \App\Models\CallCenterReportRtomPass::create([
@@ -1258,12 +1258,13 @@ class ReportController extends Controller
             $review->reviewed_by_user_id = $sessionUserId > 0 ? $sessionUserId : null;
             $review->reviewed_at = $now;
             $review->save();
+
+            return true;
         });
 
-        // Remove these committed row IDs from the draft cache
-        if (!empty($rtomRowIds)) {
-            $remainingDraftHiddenIds = array_values(array_diff($draftHiddenIds, $rtomRowIds));
-            $this->putDraftHiddenRowIds($report->id, $normalizedRegion, $remainingDraftHiddenIds);
+        if (! $passed) {
+            return redirect()->route('rb.reports', ['report' => $report->id])
+                ->withErrors(['review' => "Records for RTOM {$rtomInput} have already been passed and cannot be changed."]);
         }
 
         return redirect()->route('rb.reports', ['report' => $report->id])
@@ -1300,17 +1301,10 @@ class ReportController extends Controller
             return $this->respondError($request, 'This report was generated before Regional Review Gate was enabled and cannot be reviewed.');
         }
 
-        // Delete the pass record
-        \App\Models\CallCenterReportRtomPass::where('call_center_report_id', $report->id)
-            ->whereRaw('LOWER(TRIM(region_name)) = ?', [$normalizedRegion])
-            ->whereRaw('LOWER(TRIM(rtom)) = ?', [strtolower($rtomInput)])
-            ->delete();
-
-        // Get committed exclusions for this RTOM
         $reportRowIds = collect($report->row_ids ?? [])->map(fn ($id) => (int) $id)->filter(fn ($id) => $id > 0)->values()->all();
         $rtomRowIds = empty($reportRowIds)
             ? []
-            : MasterDatasetRow::whereIn('id', $reportRowIds)
+            : MasterDatasetRow::whereIntegerInRaw('id', $reportRowIds)
                 ->whereRaw('LOWER(TRIM(region)) = ?', [$normalizedRegion])
                 ->whereRaw('LOWER(TRIM(rtom)) = ?', [strtolower($rtomInput)])
                 ->pluck('id')
@@ -1318,35 +1312,43 @@ class ReportController extends Controller
                 ->values()
                 ->all();
 
-        $committedHiddenIds = CallCenterReportHiddenRow::where('call_center_report_id', $report->id)
-            ->where('report_type', CallCenterReport::REPORT_TYPE_REGIONAL_BILLING)
-            ->whereIn('master_dataset_row_id', $rtomRowIds)
-            ->pluck('master_dataset_row_id')
-            ->map(fn ($id) => (int) $id)
-            ->all();
+        DB::transaction(function () use ($report, $normalizedRegion, $rtomInput, $rtomRowIds) {
+            $this->lockReport($report->id);
 
-        // Move them back to draft cache
-        $draftHiddenIds = $this->getDraftHiddenRowIds($report->id, $normalizedRegion);
-        $newDraftHiddenIds = array_values(array_unique(array_merge($draftHiddenIds, $committedHiddenIds)));
-        $this->putDraftHiddenRowIds($report->id, $normalizedRegion, $newDraftHiddenIds);
-
-        // Delete from database committed table
-        if (!empty($committedHiddenIds)) {
-            CallCenterReportHiddenRow::where('call_center_report_id', $report->id)
-                ->where('report_type', CallCenterReport::REPORT_TYPE_REGIONAL_BILLING)
-                ->whereIn('master_dataset_row_id', $committedHiddenIds)
-                ->delete();
-        }
-
-        // Also check if any RTOMs are still passed. If none are, delete the regional review record
-        $anyPassed = \App\Models\CallCenterReportRtomPass::where('call_center_report_id', $report->id)
-            ->whereRaw('LOWER(TRIM(region_name)) = ?', [$normalizedRegion])
-            ->exists();
-        if (!$anyPassed) {
-            CallCenterReportRegionReview::where('call_center_report_id', $report->id)
+            // Delete the pass record
+            \App\Models\CallCenterReportRtomPass::where('call_center_report_id', $report->id)
                 ->whereRaw('LOWER(TRIM(region_name)) = ?', [$normalizedRegion])
+                ->whereRaw('LOWER(TRIM(rtom)) = ?', [strtolower($rtomInput)])
                 ->delete();
-        }
+
+            $committedHiddenIds = CallCenterReportHiddenRow::where('call_center_report_id', $report->id)
+                ->where('report_type', CallCenterReport::REPORT_TYPE_REGIONAL_BILLING)
+                ->whereIntegerInRaw('master_dataset_row_id', $rtomRowIds)
+                ->pluck('master_dataset_row_id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+
+            // Move them back to draft
+            $this->changeDraftHiddenRows($report->id, $normalizedRegion, $committedHiddenIds, []);
+
+            // Delete from database committed table
+            if (!empty($committedHiddenIds)) {
+                CallCenterReportHiddenRow::where('call_center_report_id', $report->id)
+                    ->where('report_type', CallCenterReport::REPORT_TYPE_REGIONAL_BILLING)
+                    ->whereIntegerInRaw('master_dataset_row_id', $committedHiddenIds)
+                    ->delete();
+            }
+
+            // Also check if any RTOMs are still passed. If none are, delete the regional review record
+            $anyPassed = \App\Models\CallCenterReportRtomPass::where('call_center_report_id', $report->id)
+                ->whereRaw('LOWER(TRIM(region_name)) = ?', [$normalizedRegion])
+                ->exists();
+            if (!$anyPassed) {
+                CallCenterReportRegionReview::where('call_center_report_id', $report->id)
+                    ->whereRaw('LOWER(TRIM(region_name)) = ?', [$normalizedRegion])
+                    ->delete();
+            }
+        });
 
         if ($request->ajax() || $request->wantsJson()) {
             return response()->json(['message' => 'Review unlocked for RTOM ' . strtoupper($rtomInput)]);
@@ -1380,7 +1382,7 @@ class ReportController extends Controller
 
         $scopedRowIds = $this->scopedDownloadRowIds($report);
 
-        $query = MasterDatasetRow::query()->whereIn('id', $scopedRowIds)->orderBy('id');
+        $query = MasterDatasetRow::query()->whereIntegerInRaw('id', $scopedRowIds)->orderBy('id');
         $filename = 'rb_report_' . $report->id . '_' . date('Ymd_His') . ($format === 'csv' ? '.csv' : '.xlsx');
 
         return $exportService->streamWithSpout($process, $filename, $query, $format);
@@ -1484,41 +1486,126 @@ class ReportController extends Controller
         return redirect()->back()->withErrors(['distribute' => 'Supervisor distribution is not yet implemented for RBC.']);
     }
 
-    private function draftHiddenRowsSessionKey(int $reportId, string $normalizedRegion): string
-    {
-        $sessionUserId = (int) (session('user.id') ?? session('user')['id'] ?? 0);
-        $userKey = $sessionUserId > 0 ? (string) $sessionUserId : 'guest';
-
-        return 'rb.region.review.draft_hidden.' . $userKey . '.' . $reportId . '.' . md5($normalizedRegion);
-    }
-
+    /**
+     * @return array<int, int>
+     */
     private function getDraftHiddenRowIds(int $reportId, string $normalizedRegion): array
     {
-        $raw = session($this->draftHiddenRowsSessionKey($reportId, $normalizedRegion), []);
-
-        return collect(is_array($raw) ? $raw : [])
+        return CallCenterReportDraftHiddenRow::where('call_center_report_id', $reportId)
+            ->where('region_name', $normalizedRegion)
+            ->pluck('master_dataset_row_id')
             ->map(fn ($id) => (int) $id)
-            ->filter(fn ($id) => $id > 0)
-            ->unique()
-            ->values()
             ->all();
     }
 
-    private function putDraftHiddenRowIds(int $reportId, string $normalizedRegion, array $rowIds): void
+    /**
+     * Hide and unhide draft rows. Drafts are shared by the region's admins, so rows are added and
+     * removed individually instead of rewriting the list. Rows of passed RTOMs are never changed.
+     *
+     * @param  array<int, int>  $hideIds
+     * @param  array<int, int>  $unhideIds
+     */
+    private function changeDraftHiddenRows(int $reportId, string $normalizedRegion, array $hideIds, array $unhideIds): void
     {
-        session([
-            $this->draftHiddenRowsSessionKey($reportId, $normalizedRegion) => collect($rowIds)
-                ->map(fn ($id) => (int) $id)
-                ->filter(fn ($id) => $id > 0)
-                ->unique()
-                ->values()
-                ->all(),
-        ]);
+        DB::transaction(function () use ($reportId, $normalizedRegion, $hideIds, $unhideIds) {
+            $this->lockReport($reportId);
+
+            $passedRtoms = $this->passedRtoms($reportId, $normalizedRegion);
+            if (! empty($passedRtoms)) {
+                $lockedIds = MasterDatasetRow::whereIntegerInRaw('id', array_merge($hideIds, $unhideIds))
+                    ->whereIn(DB::raw('LOWER(TRIM(rtom))'), $passedRtoms)
+                    ->pluck('id')
+                    ->map(fn ($id) => (int) $id)
+                    ->all();
+                $hideIds = array_diff($hideIds, $lockedIds);
+                $unhideIds = array_diff($unhideIds, $lockedIds);
+            }
+
+            $this->deleteDraftHiddenRows($reportId, $unhideIds);
+
+            $sessionUserId = (int) (session('user.id') ?? session('user')['id'] ?? 0);
+            $now = now();
+            foreach (array_chunk($hideIds, self::WRITE_CHUNK) as $chunk) {
+                CallCenterReportDraftHiddenRow::insertOrIgnore(array_map(fn (int $rowId) => [
+                    'call_center_report_id' => $reportId,
+                    'region_name' => $normalizedRegion,
+                    'master_dataset_row_id' => $rowId,
+                    'hidden_by_user_id' => $sessionUserId > 0 ? $sessionUserId : null,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ], $chunk));
+            }
+        });
     }
 
-    private function clearDraftHiddenRowIds(int $reportId, string $normalizedRegion): void
+    private function deleteDraftHiddenRows(int $reportId, array $rowIds): void
     {
-        session()->forget($this->draftHiddenRowsSessionKey($reportId, $normalizedRegion));
+        foreach (array_chunk($rowIds, self::WRITE_CHUNK) as $chunk) {
+            CallCenterReportDraftHiddenRow::where('call_center_report_id', $reportId)
+                ->whereIntegerInRaw('master_dataset_row_id', $chunk)
+                ->delete();
+        }
+    }
+
+    /** Serialise draft, pass and unlock changes for one report. Call inside a transaction. */
+    private function lockReport(int $reportId): void
+    {
+        CallCenterReport::whereKey($reportId)->lockForUpdate()->value('id');
+    }
+
+    /**
+     * @return array<int, string> lower-cased RTOM names already passed
+     */
+    private function passedRtoms(int $reportId, string $normalizedRegion): array
+    {
+        return \App\Models\CallCenterReportRtomPass::where('call_center_report_id', $reportId)
+            ->whereRaw('LOWER(TRIM(region_name)) = ?', [$normalizedRegion])
+            ->pluck('rtom')
+            ->map(fn ($rtom) => strtolower(trim($rtom)))
+            ->all();
+    }
+
+    /**
+     * Yield [sheet title, row number, cells by column] for every row that has data.
+     */
+    private function workbookRows(UploadedFile $file, string $field): \Generator
+    {
+        // Workbooks up to 20 MB are read in this request.
+        if (ini_get('memory_limit') !== '-1') {
+            ini_set('memory_limit', '1536M');
+        }
+
+        try {
+            $reader = IOFactory::createReader('Xlsx');
+            $reader->setReadDataOnly(true);
+            $spreadsheet = $reader->load($file->getRealPath());
+        } catch (Throwable $exception) {
+            report($exception);
+
+            throw ValidationException::withMessages([
+                $field => 'The uploaded workbook could not be read. Open it in Excel, save it again as .xlsx and retry.',
+            ]);
+        }
+
+        try {
+            foreach ($spreadsheet->getAllSheets() as $sheet) {
+                foreach ($sheet->getRowIterator(1, $sheet->getHighestDataRow()) as $row) {
+                    $cells = [];
+                    $cellIterator = $row->getCellIterator();
+                    $cellIterator->setIterateOnlyExistingCells(false);
+
+                    foreach ($cellIterator as $cell) {
+                        $cells[$cell->getColumn()] = trim((string) $cell->getFormattedValue());
+                    }
+
+                    if (implode('', $cells) !== '') {
+                        yield [$sheet->getTitle(), (int) $row->getRowIndex(), $cells];
+                    }
+                }
+            }
+        } finally {
+            $spreadsheet->disconnectWorksheets();
+        }
     }
 
     /**
@@ -1526,113 +1613,91 @@ class ReportController extends Controller
      */
     private function extractExcludeAccountNumbers(UploadedFile $file): array
     {
-        $reader = IOFactory::createReader('Xlsx');
-        $reader->setReadDataOnly(true);
-        $spreadsheet = $reader->load($file->getRealPath());
-
         $accounts = [];
+        $accountColumns = [];
+        $blankRows = [];
 
-        foreach ($spreadsheet->getAllSheets() as $sheet) {
-            $accountColumn = null;
-            $highestRow = $sheet->getHighestDataRow();
-
-            foreach ($sheet->getRowIterator(1, $highestRow) as $row) {
-                $rowIndex = (int) $row->getRowIndex();
-                $cells = [];
-                $cellIterator = $row->getCellIterator();
-                $cellIterator->setIterateOnlyExistingCells(false);
-
-                foreach ($cellIterator as $cell) {
-                    $cells[$cell->getColumn()] = $cell->getFormattedValue();
-                }
-
-                if ($rowIndex === 1) {
-                    foreach ($cells as $column => $value) {
-                        if ($this->normalizeHeaderLabel((string) $value) === 'ACCOUNTNUM') {
-                            $accountColumn = $column;
-                            break;
-                        }
+        foreach ($this->workbookRows($file, 'exclude_file') as [$sheet, $rowIndex, $cells]) {
+            if (! isset($accountColumns[$sheet])) {
+                foreach ($rowIndex === 1 ? $cells : [] as $column => $value) {
+                    if ($this->normalizeHeaderLabel($value) === 'ACCOUNTNUM') {
+                        $accountColumns[$sheet] = $column;
+                        break;
                     }
-
-                    if (! $accountColumn) {
-                        throw ValidationException::withMessages([
-                            'exclude_file' => 'The uploaded file must contain an ACCOUNT_NUM column.',
-                        ]);
-                    }
-
-                    continue;
                 }
 
-                if (! $accountColumn) {
-                    continue;
+                if (! isset($accountColumns[$sheet])) {
+                    throw ValidationException::withMessages([
+                        'exclude_file' => "Worksheet {$sheet} must have an ACCOUNT_NUM column in its first row.",
+                    ]);
                 }
 
-                $account = trim((string) ($cells[$accountColumn] ?? ''));
-                if ($account !== '') {
-                    $accounts[] = $account;
-                }
+                continue;
             }
+
+            $account = $cells[$accountColumns[$sheet]] ?? '';
+            if ($account === '') {
+                $blankRows[] = "{$sheet} row {$rowIndex}";
+            } else {
+                $accounts[] = $account;
+            }
+        }
+
+        if (! empty($blankRows)) {
+            $listed = implode(', ', array_slice($blankRows, 0, self::MAX_REPORTED_ROWS));
+            $more = count($blankRows) - self::MAX_REPORTED_ROWS;
+
+            throw ValidationException::withMessages([
+                'exclude_file' => 'ACCOUNT_NUM is missing in: ' . $listed . ($more > 0 ? " and {$more} more" : '') . '. Nothing was excluded.',
+            ]);
         }
 
         return array_values(array_unique($accounts));
     }
 
+    /**
+     * @return array<int, string>
+     */
     private function extractIncludeIdentifiers(UploadedFile $file): array
     {
-        $reader = IOFactory::createReader('Xlsx');
-        $reader->setReadDataOnly(true);
-        $spreadsheet = $reader->load($file->getRealPath());
-
         $identifiers = [];
+        $headerColumns = [];
         // Match the normalized header format used below: uppercase alphanumeric only.
         $allowedHeaders = ['CUSTOMERREF', 'ACCOUNTNUM', 'PRODUCTLABEL'];
 
-        foreach ($spreadsheet->getAllSheets() as $sheet) {
-            $headerColumns = [];
-            $highestRow = $sheet->getHighestDataRow();
+        foreach ($this->workbookRows($file, 'include_file') as [$sheet, $rowIndex, $cells]) {
+            if (! isset($headerColumns[$sheet])) {
+                $columns = array_keys(array_filter(
+                    $rowIndex === 1 ? $cells : [],
+                    fn (string $value) => in_array($this->normalizeHeaderLabel($value), $allowedHeaders, true)
+                ));
 
-            foreach ($sheet->getRowIterator(1, $highestRow) as $row) {
-                $rowIndex = (int) $row->getRowIndex();
-                $cells = [];
-                $cellIterator = $row->getCellIterator();
-                $cellIterator->setIterateOnlyExistingCells(false);
-
-                foreach ($cellIterator as $cell) {
-                    $cells[$cell->getColumn()] = $cell->getFormattedValue();
+                if (empty($columns)) {
+                    throw ValidationException::withMessages([
+                        'include_file' => "Worksheet {$sheet} must have at least one of CUSTOMER_REF, ACCOUNT_NUM, or PRODUCT_LABEL in its first row.",
+                    ]);
                 }
 
-                if ($rowIndex === 1) {
-                    foreach ($cells as $column => $value) {
-                        $normalizedHeader = $this->normalizeHeaderLabel((string) $value);
-                        if (in_array($normalizedHeader, $allowedHeaders, true)) {
-                            $headerColumns[$column] = $normalizedHeader;
-                        }
-                    }
+                $headerColumns[$sheet] = $columns;
 
-                    if (empty($headerColumns)) {
-                        throw ValidationException::withMessages([
-                            'include_file' => 'The uploaded file must contain at least one of CUSTOMER_REF, ACCOUNT_NUM, or PRODUCT_LABEL columns.',
-                        ]);
-                    }
+                continue;
+            }
 
-                    continue;
-                }
-
-                foreach ($headerColumns as $column => $headerName) {
-                    $value = $this->normalizeLookupValue((string) ($cells[$column] ?? ''));
-                    if ($value !== '') {
-                        $identifiers[] = $value;
-                    }
+            foreach ($headerColumns[$sheet] as $column) {
+                $value = $this->normalizeLookupValue($cells[$column] ?? '');
+                if ($value !== '') {
+                    $identifiers[$value] = true;
                 }
             }
         }
 
-        return array_values(array_unique($identifiers));
+        // Numeric strings become integer keys, so convert them back.
+        return array_map('strval', array_keys($identifiers));
     }
 
-    private function normalizeLookupValue(string $value): string
+    private function normalizeLookupValue(?string $value): string
     {
-        return Str::lower(trim($value));
+        return Str::lower(trim((string) $value));
     }
 
     private function normalizeHeaderLabel(string $value): string

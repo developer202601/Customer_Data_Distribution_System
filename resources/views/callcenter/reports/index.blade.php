@@ -35,7 +35,7 @@
                         @php
                         $recallDisabled = $acceptedAssignments->isNotEmpty() || !empty($hasInteractions);
                         @endphp
-                        <a id="cc-report-download" href="{{ route('cc.reports.download', $selectedReport->id) }}" class="btn btn-outline-secondary rounded-pill px-4" download data-loader-off="1">Download Excel</a>
+                        <a id="cc-report-download" href="{{ route('cc.reports.download', $selectedReport->id) }}" class="btn btn-outline-secondary rounded-pill px-4" data-loader-off="1">Download Excel</a>
                         @if($isSegmentAdmin)
                         <a href="{{ route('cc.reports.download_responses', $selectedReport->id) }}" class="btn btn-outline-success rounded-pill px-4" data-loader-off="1">Download with responses</a>
                         @endif
@@ -103,6 +103,9 @@
                 </div>
 
                 {{-- Status is shown as a toast at the top; avoid duplicate inline alert --}}
+                @if($errors->has('download'))
+                <div class="alert alert-info mt-4">{{ $errors->first('download') }}</div>
+                @endif
                 @if($errors->has('reassign'))
                 <div class="alert alert-warning mt-4">{{ $errors->first('reassign') }}</div>
                 @endif

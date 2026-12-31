@@ -2,13 +2,17 @@
 
 namespace App\Support;
 
+use App\Jobs\BuildExportXlsx;
 use App\Models\CallCenterReport;
+use App\Models\DatasetExport;
 use App\Models\MasterDatasetProcess;
 use App\Models\MasterDatasetRow;
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use OpenSpout\Common\Entity\Cell as SpoutCell;
 use OpenSpout\Common\Entity\Cell\StringCell as SpoutStringCell;
 use OpenSpout\Common\Entity\Row as SpoutRow;
@@ -305,29 +309,156 @@ class MasterDatasetExportService
         [$localPath, $cleanup] = $this->resolveLocalCsvPath($disk, $csvPath);
 
         return response()->streamDownload(function () use ($localPath, $cleanup) {
-            $reader = new SpoutCsvReader;
-            $writer = new SpoutXlsxWriter;
-
-            $reader->open($localPath);
-            $writer->openToFile('php://output');
+            set_time_limit(0);
 
             try {
-                foreach ($reader->getSheetIterator() as $sheet) {
-                    foreach ($sheet->getRowIterator() as $row) {
-                        $writer->addRow($row);
-                    }
-                }
+                $this->convertCsvToXlsx($localPath, 'php://output');
             } finally {
-                $writer->close();
-                $reader->close();
-
                 if ($cleanup && is_file($localPath)) {
                     @unlink($localPath);
                 }
             }
         }, $downloadName, [
-            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Type' => self::XLSX_MIME,
         ]);
+    }
+
+    /**
+     * Download a stored CSV export as XLSX. OpenSpout sends nothing until the
+     * whole workbook is written, so large files are built by a queued job.
+     *
+     * @return StreamedResponse|null null while the workbook is being prepared
+     */
+    public function xlsxDownload(DatasetExport $export, string $downloadName): ?StreamedResponse
+    {
+        $disk = $this->exportDisk($export);
+        $prepared = $this->preparedXlsxPath($export);
+
+        if ($disk->exists($prepared)) {
+            return $disk->download($prepared, $downloadName, ['Content-Type' => self::XLSX_MIME]);
+        }
+
+        if ($disk->size($export->file_path) <= self::XLSX_INLINE_MAX_BYTES) {
+            return $this->streamCsvAsXlsx($disk, $export->file_path, $downloadName);
+        }
+
+        BuildExportXlsx::dispatch($export->id, $this->xlsxVersion($export));
+
+        return null;
+    }
+
+    public function xlsxPendingMessage(DatasetExport $export): string
+    {
+        return isset($export->meta['xlsx_error'])
+            ? 'The last attempt to prepare the XLSX file failed and it is being tried again. Check back in a few minutes, or download the CSV now.'
+            : 'The XLSX file is being prepared. Try again in a few minutes, or download the CSV now.';
+    }
+
+    /** Queue the XLSX build for an export that is too large to convert on request. */
+    public function prepareXlsxIfLarge(DatasetExport $export): void
+    {
+        $disk = $this->exportDisk($export);
+
+        if ($disk->exists($export->file_path)
+            && $disk->size($export->file_path) > self::XLSX_INLINE_MAX_BYTES
+            && ! $disk->exists($this->preparedXlsxPath($export))) {
+            BuildExportXlsx::dispatch($export->id, $this->xlsxVersion($export));
+        }
+    }
+
+    /** Identifies the CSV contents, so a regenerated CSV never serves an old workbook. */
+    public function xlsxVersion(DatasetExport $export): string
+    {
+        return substr((string) ($export->file_hash ?: $export->generated_at?->getTimestamp()), 0, 12);
+    }
+
+    public function storeXlsx(DatasetExport $export): void
+    {
+        $disk = $this->exportDisk($export);
+        $path = $this->preparedXlsxPath($export);
+        [$localPath, $cleanup] = $this->resolveLocalCsvPath($disk, $export->file_path);
+        $tempFile = null;
+
+        try {
+            $tempFile = tempnam(sys_get_temp_dir(), 'export_xlsx_');
+            if ($tempFile === false) {
+                throw new RuntimeException('Unable to allocate temporary storage for the XLSX export.');
+            }
+
+            $this->convertCsvToXlsx($localPath, $tempFile);
+
+            // The dataset may have been deleted or re-exported in the meantime.
+            $current = $export->fresh();
+            if (! $current || $current->status !== 'ready' || $this->preparedXlsxPath($current) !== $path) {
+                return;
+            }
+
+            $stream = fopen($tempFile, 'rb');
+            if ($stream === false) {
+                throw new RuntimeException('Unable to read the temporary XLSX export.');
+            }
+
+            // Moved into place so a download never sees a partly written file.
+            try {
+                if (! $disk->put($path.'.part', $stream) || ! $disk->move($path.'.part', $path)) {
+                    throw new RuntimeException('Failed to persist the XLSX export to storage.');
+                }
+            } finally {
+                if (is_resource($stream)) {
+                    fclose($stream);
+                }
+            }
+
+            $this->deleteOlderXlsx($disk, $export, $path);
+        } finally {
+            if ($tempFile) {
+                @unlink($tempFile);
+            }
+            if ($cleanup) {
+                @unlink($localPath);
+            }
+        }
+    }
+
+    private function deleteOlderXlsx(Filesystem $disk, DatasetExport $export, string $keep): void
+    {
+        $base = preg_quote(pathinfo($export->file_path, PATHINFO_FILENAME), '/');
+
+        foreach ($disk->files(dirname($export->file_path)) as $file) {
+            if ($file !== $keep && preg_match('/^'.$base.'-[0-9a-f]{10,12}\.xlsx(\.part)?$/', basename($file))) {
+                $disk->delete($file);
+            }
+        }
+    }
+
+    private function preparedXlsxPath(DatasetExport $export): string
+    {
+        return preg_replace('/\.csv$/i', '', $export->file_path).'-'.$this->xlsxVersion($export).'.xlsx';
+    }
+
+    private function exportDisk(DatasetExport $export): FilesystemAdapter
+    {
+        return Storage::disk($export->file_disk ?: config('filesystems.default', 'local'));
+    }
+
+    private function convertCsvToXlsx(string $csvPath, string $target): void
+    {
+        $reader = new SpoutCsvReader;
+        $writer = new SpoutXlsxWriter;
+
+        $reader->open($csvPath);
+        $writer->openToFile($target);
+
+        try {
+            foreach ($reader->getSheetIterator() as $sheet) {
+                foreach ($sheet->getRowIterator() as $row) {
+                    $writer->addRow($this->textSafeRow($row->toArray()));
+                }
+            }
+        } finally {
+            $writer->close();
+            $reader->close();
+        }
     }
 
     private function resolveLocalCsvPath(Filesystem $disk, string $csvPath): array
@@ -365,6 +496,11 @@ class MasterDatasetExportService
     }
 
     private const XLSX_MAX_CELL_LENGTH = 32767;
+
+    /** About 4 seconds of conversion (2,700 rows); anything larger is queued. */
+    private const XLSX_INLINE_MAX_BYTES = 2 * 1024 * 1024;
+
+    private const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
     private const LATEST_RESPONSE_HEADERS = [
         'RESPONSE_COUNT',

@@ -240,6 +240,19 @@ class MasterDatasetExportCoordinator
         }
 
         MasterDatasetProcessStatus::set($freshProcess->fresh(), MasterDatasetProcessStatus::READY);
+        $this->prepareLargeXlsx($process->token);
+    }
+
+    /** The CSVs are already usable, so a problem here must not fail the dataset. */
+    private function prepareLargeXlsx(string $token): void
+    {
+        foreach (DatasetExport::where('token', $token)->where('status', 'ready')->get() as $export) {
+            try {
+                $this->exportService->prepareXlsxIfLarge($export);
+            } catch (Throwable $exception) {
+                report($exception);
+            }
+        }
     }
 
     private function resolveUserContext(?array $context): array

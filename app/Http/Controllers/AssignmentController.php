@@ -569,7 +569,9 @@ class AssignmentController extends Controller
         if ($storedExtension === 'csv') {
             $downloadName = $this->viewService->bucketFilename($bucket, 'xlsx');
 
-            return $this->exportService->streamCsvAsXlsx($disk, $export->file_path, $downloadName);
+            return $this->exportService->xlsxDownload($export, $downloadName)
+                ?? redirect()->route('process.assignments.index')
+                    ->with('status', $this->exportService->xlsxPendingMessage($export));
         }
 
         return $disk->download($export->file_path, $export->filename, [

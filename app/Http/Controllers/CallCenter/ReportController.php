@@ -13,6 +13,7 @@ use App\Models\MasterDatasetRow;
 use App\Models\User;
 use App\Support\MasterDatasetExportService;
 use Carbon\CarbonPeriod;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -222,7 +223,7 @@ class ReportController extends Controller
         ]);
     }
 
-    public function download(Request $request, int $id, MasterDatasetExportService $exportService): StreamedResponse
+    public function download(Request $request, int $id, MasterDatasetExportService $exportService): StreamedResponse|RedirectResponse
     {
         $report = CallCenterReport::callCenter()->findOrFail($id);
 
@@ -281,7 +282,9 @@ class ReportController extends Controller
         if ($storedExtension === 'csv') {
             $downloadName = preg_replace('/\.csv$/i', '.xlsx', $export->filename) ?: 'call_center.xlsx';
 
-            return $exportService->streamCsvAsXlsx(Storage::disk($disk), $path, $downloadName);
+            return $exportService->xlsxDownload($export, $downloadName)
+                ?? redirect()->route('cc.reports', ['report' => $report->id])
+                    ->withErrors(['download' => $exportService->xlsxPendingMessage($export)]);
         }
 
         return Storage::disk($disk)->download($path, $export->filename, [
